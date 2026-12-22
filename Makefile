@@ -11,6 +11,11 @@ lint: ## Run golangci-lint
 test: ## Run every test
 	@go test -count=1 -race ./...
 
+.PHONY: test-zone
+test-zone: ## Run the end-to-end tests against the zone SUPERSPACE_TEST_ZONE names
+	@test -n "$$SUPERSPACE_API_KEY" && test -n "$$SUPERSPACE_TEST_ZONE" || { echo "test-zone needs SUPERSPACE_API_KEY and SUPERSPACE_TEST_ZONE"; exit 1; }
+	@SUPERSPACE_REAL_API=1 go test -count=1 -timeout 30m ./tests/...
+
 .PHONY: cover
 cover: ## Run every test and print how much of the module they cover
 	@go test -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...

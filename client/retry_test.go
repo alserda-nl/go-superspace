@@ -1,0 +1,458 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRetryTransport_TriesAgainWhatTheAnswerAllows(t *testing.T) {
+	type testCase struct {
+		name             string
+		method           string
+		statuses         []int
+		expectedStatus   int
+		expectedAttempts int
+	}
+	cases := make([]testCase, 0, 18)
+	cases = append(cases,
+		testCase{
+			name:             "a POST after a 429",
+			method:           http.MethodPost,
+			statuses:         []int{429, 200},
+			expectedStatus:   http.StatusOK,
+			expectedAttempts: 2,
+		},
+		testCase{
+			name:             "nothing after a 404",
+			method:           http.MethodGet,
+			statuses:         []int{404, 200},
+			expectedStatus:   http.StatusNotFound,
+			expectedAttempts: 1,
+		},
+	)
+	for _, status := range []int{500, 502, 503, 504} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+			cases = append(cases, testCase{
+				name:             fmt.Sprintf("a %s after a %d", method, status),
+				method:           method,
+				statuses:         []int{status, 200},
+				expectedStatus:   http.StatusOK,
+				expectedAttempts: 2,
+			})
+		}
+
+		cases = append(cases, testCase{
+			name:             fmt.Sprintf("a POST not after a %d, which can come after the record was stored", status),
+			method:           http.MethodPost,
+			statuses:         []int{status, 200},
+			expectedStatus:   status,
+			expectedAttempts: 1,
+		})
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				responses := make([]*http.Response, 0, len(testCase.statuses))
+				for _, status := range testCase.statuses {
+					responses = append(responses, stubResponse(status, nil, ""))
+				}
+				next := &recordingTransport{responses: responses}
+				request, err := http.NewRequestWithContext(t.Context(), testCase.method, "https://control.superspace.nl/api/thing", nil)
+				require.NoError(t, err)
+
+				response, err := newRetries(next, 4).RoundTrip(request)
+
+				require.NoError(t, err)
+				assert.Equal(t, testCase.expectedStatus, response.StatusCode, "RoundTrip(%s) answering %v returned the wrong answer", testCase.method, testCase.statuses)
+				assert.Len(t, next.requests, testCase.expectedAttempts, "RoundTrip(%s) answering %v sent the wrong number of attempts", testCase.method, testCase.statuses)
+			})
+		})
+	}
+}
+
+func TestRetryTransport_A429DoesNotCountAsARetryAfterA5xx(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		responses := make([]*http.Response, 0, 7)
+		for _, status := range []int{429, 503, 429, 429, 503, 429, 200} {
+			responses = append(responses, stubResponse(status, nil, ""))
+		}
+		next := &recordingTransport{responses: responses}
+		request, err := http.NewRequest(http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+		require.NoError(t, err)
+
+		response, err := newRetries(next, 2).RoundTrip(request)
+		require.NoError(t, err)
+
+		assert.Equal(t, http.StatusOK, response.StatusCode)
+		assert.Len(t, next.requests, 7)
+	})
+}
+
+func TestRetryTransport_StopsAfterMaxRetries(t *testing.T) {
+	next := &recordingTransport{responses: []*http.Response{stubResponse(http.StatusServiceUnavailable, nil, "")}}
+	request, err := http.NewRequest(http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+	require.NoError(t, err)
+
+	response, err := newRetries(next, 2).RoundTrip(request)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+	assert.Len(t, next.requests, 3)
+}
+
+func TestRetryTransport_NumbersTheAttemptsAndSendsTheBodyAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		next := &recordingTransport{responses: []*http.Response{
+			stubResponse(http.StatusTooManyRequests, nil, ""),
+			stubResponse(http.StatusServiceUnavailable, nil, ""),
+			stubResponse(http.StatusOK, nil, ""),
+		}}
+		request, err := http.NewRequest(http.MethodPut, "https://control.superspace.nl/api/thing", strings.NewReader(`{"a": 1}`))
+		require.NoError(t, err)
+
+		_, err = newRetries(next, 3).RoundTrip(request)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{`{"a": 1}`, `{"a": 1}`, `{"a": 1}`}, next.bodies)
+		for i, sent := range next.requests {
+			assert.Equal(t, i+1, attemptOf(sent), "the number of attempt %d", i+1)
+		}
+	})
+}
+
+func TestRetryTransport_ReturnsTheAnswerWhenTheBodyCannotBeSentAgain(t *testing.T) {
+	cases := []struct {
+		name    string
+		getBody func() (io.ReadCloser, error)
+	}{
+		{
+			name:    "no way to read it again",
+			getBody: nil,
+		},
+		{
+			name: "reading it again fails",
+			getBody: func() (io.ReadCloser, error) {
+				return nil, errors.New("gone")
+			},
+		},
+	}
+
+	for _, testCase := range cases {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("%s after a %d", testCase.name, status), func(t *testing.T) {
+				next := &recordingTransport{responses: []*http.Response{stubResponse(status, nil, "")}}
+				request, err := http.NewRequest(http.MethodPut, "https://control.superspace.nl/api/thing", io.MultiReader(strings.NewReader("{}")))
+				require.NoError(t, err)
+				request.GetBody = testCase.getBody
+
+				response, err := newRetries(next, 3).RoundTrip(request)
+				require.NoError(t, err)
+
+				assert.Equal(t, status, response.StatusCode, "RoundTrip should return the %d at once (%s)", status, testCase.name)
+				assert.Len(t, next.requests, 1, "RoundTrip should send one attempt (%s)", testCase.name)
+			})
+		}
+	}
+}
+
+func TestRetryTransport_DoesNotTryAConnectionErrorAgain(t *testing.T) {
+	attempts := 0
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		return nil, errors.New("connection refused")
+	})
+	request, err := http.NewRequest(http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+	require.NoError(t, err)
+
+	_, err = newRetries(next, 3).RoundTrip(request)
+
+	assert.EqualError(t, err, "connection refused")
+	assert.Equal(t, 1, attempts)
+}
+
+func TestRetryTransport_StopsWaitingWhenTheContextEnds(t *testing.T) {
+	stopped := errors.New("the run was stopped")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel(stopped)
+
+		return stubResponse(http.StatusServiceUnavailable, nil, ""), nil
+	})
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+	require.NoError(t, err)
+
+	retries := newRetries(next, 3)
+	retries.firstWait = time.Hour
+
+	_, err = retries.RoundTrip(request)
+
+	assert.ErrorIs(t, err, stopped)
+	assert.EqualError(t, err, "waiting 5s to send it again after a 503: the run was stopped")
+}
+
+func TestRetryTransport_WaitsWhatTheAnswerAsksFor(t *testing.T) {
+	next := &recordingTransport{responses: []*http.Response{
+		stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {"0"}}, ""),
+		stubResponse(http.StatusOK, nil, ""),
+	}}
+	// The doubling wait would be 5 seconds: only the Retry-After's 0 fits the deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+	require.NoError(t, err)
+
+	retries := newRetries(next, 3)
+	retries.firstWait = time.Hour
+
+	response, err := retries.RoundTrip(request)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Len(t, next.requests, 2)
+}
+
+func TestRetryTransport_ReturnsTheAnswerAtOnceAfterALongRetryAfter(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		retryAfter string
+	}{
+		{
+			name:       "a 503 with 61 seconds",
+			status:     http.StatusServiceUnavailable,
+			retryAfter: "61",
+		},
+		{
+			name:       "a 503 with more seconds than a time.Duration holds",
+			status:     http.StatusServiceUnavailable,
+			retryAfter: "9223372037",
+		},
+		{
+			name:       "a 503 with a date two minutes away",
+			status:     http.StatusServiceUnavailable,
+			retryAfter: time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat),
+		},
+		{
+			name:       "a 429 with a second more than the rate limit timeout",
+			status:     http.StatusTooManyRequests,
+			retryAfter: "661",
+		},
+		{
+			name:       "a 429 with more seconds than a time.Duration holds",
+			status:     http.StatusTooManyRequests,
+			retryAfter: "9223372037",
+		},
+		{
+			name:       "a 429 with a date twelve minutes away",
+			status:     http.StatusTooManyRequests,
+			retryAfter: time.Now().Add(12 * time.Minute).UTC().Format(http.TimeFormat),
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			next := &recordingTransport{responses: []*http.Response{
+				stubResponse(testCase.status, http.Header{"Retry-After": {testCase.retryAfter}}, ""),
+				stubResponse(http.StatusOK, nil, ""),
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+			require.NoError(t, err)
+
+			response, err := newRetries(next, 3).RoundTrip(request)
+			require.NoError(t, err)
+
+			assert.Equal(t, testCase.status, response.StatusCode, "RoundTrip should return %s at once", testCase.name)
+			assert.Len(t, next.requests, 1, "RoundTrip should send one attempt after %s", testCase.name)
+		})
+	}
+}
+
+func TestRetryTransport_WaitsARetryAfterOfAMinute(t *testing.T) {
+	next := &recordingTransport{responses: []*http.Response{
+		stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {"60"}}, ""),
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/thing", nil)
+	require.NoError(t, err)
+
+	_, err = newRetries(next, 3).RoundTrip(request)
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.EqualError(t, err, "waiting 1m0s to send it again after a 503: context deadline exceeded")
+}
+
+func TestRetryTransport_NamesALaterAttemptThatGotNoAnswer(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprintf("after a %d", status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				client := newTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					if attempts == 1 {
+						return stubResponse(status, nil, ""), nil
+					}
+
+					// A transport that is an http.Client of its own wraps its error in a *url.Error.
+					return nil, &url.Error{
+						Op:  "Get",
+						URL: req.URL.String(),
+						Err: io.EOF,
+					}
+				}))
+
+				err := client.call(t.Context(), http.MethodGet, []string{"thing"}, nil, nil, nil)
+
+				assert.ErrorIs(t, err, io.EOF)
+				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/thing: attempt 2, after a %d: EOF", status))
+			})
+		})
+	}
+}
+
+func TestRetryTransport_WaitFor(t *testing.T) {
+	retries := newRetries(nil, 3)
+	retries.firstWait = 200 * time.Millisecond
+
+	cases := []struct {
+		name       string
+		retry      int
+		retryAfter string
+		expected   time.Duration
+	}{
+		{
+			name:     "the first wait",
+			retry:    1,
+			expected: 200 * time.Millisecond,
+		},
+		{
+			name:     "doubled per retry",
+			retry:    3,
+			expected: 800 * time.Millisecond,
+		},
+		{
+			name:     "capped at five seconds",
+			retry:    10,
+			expected: 5 * time.Second,
+		},
+		{
+			name:     "capped when the doubling overflows",
+			retry:    70,
+			expected: 5 * time.Second,
+		},
+		{
+			name:       "Retry-After in seconds wins",
+			retry:      1,
+			retryAfter: "7",
+			expected:   7 * time.Second,
+		},
+		{
+			name:       "a Retry-After date in the past is no wait",
+			retry:      1,
+			retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT",
+			expected:   0,
+		},
+		{
+			name:       "a Retry-After that is neither is ignored",
+			retry:      1,
+			retryAfter: "soon",
+			expected:   200 * time.Millisecond,
+		},
+		{
+			name:       "a Retry-After too long for a time.Duration is its longest",
+			retry:      1,
+			retryAfter: "9223372037",
+			expected:   time.Duration(mostSeconds) * time.Second,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			response := stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {testCase.retryAfter}}, "")
+
+			actual := retries.waitFor(testCase.retry, response)
+
+			assert.Equal(t, testCase.expected, actual, "waitFor(%d, Retry-After %q)", testCase.retry, testCase.retryAfter)
+		})
+	}
+}
+
+func TestRetryTransport_WaitsNothingWithAZeroFirstWait(t *testing.T) {
+	retries := newRetries(nil, 3)
+	retries.firstWait = 0
+	response := stubResponse(http.StatusServiceUnavailable, nil, "")
+
+	for retry := 1; retry <= 3; retry++ {
+		actual := retries.waitFor(retry, response)
+
+		assert.Zero(t, actual, "waitFor(%d) with a zero first wait", retry)
+	}
+}
+
+func TestRetryTransport_WaitsWithinTwentyPercent(t *testing.T) {
+	retries := newRetries(nil, 3)
+	retries.firstWait = time.Second
+	cases := []struct {
+		name string
+		wait func() time.Duration
+	}{
+		{
+			name: "after a 503",
+			wait: func() time.Duration {
+				return retries.waitFor(1, stubResponse(http.StatusServiceUnavailable, nil, ""))
+			},
+		},
+		{
+			name: "after a 429",
+			wait: func() time.Duration {
+				wait, _ := retries.refusalWait(time.Time{})
+
+				return wait
+			},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			retries.randFloat = func() float64 { return 0 }
+			shortest := testCase.wait()
+			retries.randFloat = func() float64 { return 0.999999 }
+			longest := testCase.wait()
+
+			assert.Equal(t, 800*time.Millisecond, shortest, "the shortest first wait %s", testCase.name)
+			assert.Equal(t, 1200*time.Millisecond, longest, "the longest first wait %s, in whole milliseconds", testCase.name)
+		})
+	}
+}
+
+func TestRetryAfter_ReadsAFutureDate(t *testing.T) {
+	date := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
+
+	actual, ok := retryAfter(date)
+
+	assert.True(t, ok)
+	assert.InDelta(t, float64(time.Minute), float64(actual), float64(2*time.Second))
+}
+
+func TestRetryTransport_CapsALongFirstWait(t *testing.T) {
+	retries := newRetries(nil, 3)
+	retries.firstWait = 10 * time.Second
+
+	actual := retries.waitFor(1, stubResponse(http.StatusServiceUnavailable, nil, ""))
+
+	assert.Equal(t, 5*time.Second, actual, "waitFor(1) with a first wait of 10 s")
+}
