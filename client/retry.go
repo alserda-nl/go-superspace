@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,7 @@ type retryTransport struct {
 	firstWait time.Duration
 	// rateLimitTimeout is how long refused requests wait together before a 429 is returned.
 	rateLimitTimeout time.Duration
-	// logger gets a line for each wait after a 429; nil logs nothing.
+	// logger gets the lines about waits; nil logs nothing.
 	logger *slog.Logger
 	// randFloat returns a number in [0, 1); tests pin it.
 	randFloat func() float64
@@ -90,7 +91,7 @@ func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 		wait, inTime := r.serverErrorWait(retry, response)
 		if !inTime {
-			r.giveUp(s.req, tooLong(wait))
+			r.giveUp(s.req, tooLong(wait, longestRetryAfter))
 			return response, nil
 		}
 
@@ -101,6 +102,7 @@ func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		drainAndClose(response.Body)
+		r.log(s.req, "superspace answered a 5xx, waiting", slog.Int("status", response.StatusCode), slog.Duration("wait", wait))
 		if err := sleepBefore(again, wait, response.StatusCode); err != nil {
 			return nil, err
 		}
@@ -127,7 +129,7 @@ func (r *retryTransport) sendInTurn(s *sending) (*http.Response, error) {
 // otherwise or the client gives up.
 func (r *retryTransport) waitOutRefusals(s *sending, response *http.Response) (*http.Response, error) {
 	if asked := time.Until(s.notBefore); asked > r.rateLimitTimeout {
-		r.giveUp(s.req, tooLong(asked))
+		r.giveUp(s.req, tooLong(asked, r.rateLimitTimeout))
 		return response, nil
 	}
 
@@ -175,16 +177,25 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 
 	response, err := r.next.RoundTrip(s.req.WithContext(ctx))
 	if err != nil {
-		err = s.failed(s.sent, withCause(ctx, err))
+		// Without its *url.Error, which would make a later withoutURL drop what is added here.
+		err = s.failed(s.sent, withCause(ctx, withoutURL(err)))
 		cancel()
-		// A create without an answer may have reached the API, unless no connection was made.
-		if s.req.Method == http.MethodPost && !undialed(err) {
+		// A create without an answer may have reached the API, unless it was never sent.
+		if s.req.Method == http.MethodPost && !unsent(err) {
 			err = fmt.Errorf("%w; %s", err, maybeStored)
 		}
 
 		return nil, err
 	}
-	response.Body = &attemptBody{ReadCloser: response.Body, ctx: ctx, cancel: cancel}
+	if response.Body == nil {
+		response.Body = http.NoBody
+	}
+	response.Body = &attemptBody{
+		ReadCloser: response.Body,
+		ctx:        ctx,
+		cancel:     cancel,
+		cutOff:     func() { r.log(s.req, "superspace answer cut off", slog.Duration("after", attemptTimeout)) },
+	}
 
 	s.status = response.StatusCode
 	if response.StatusCode == http.StatusTooManyRequests {
@@ -192,25 +203,29 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 		s.notBefore = time.Now().Add(asked)
 		keepBody(response)
 	} else {
-		r.turns.answered()
+		r.turns.resetRefusals()
 	}
 
 	return response, nil
 }
 
 // attemptBody is an answer's body under its attempt's time limit: closing it ends the limit, and a
-// read that the limit cut off says so.
+// read that the limit cut off says so and calls cutOff.
 type attemptBody struct {
 	io.ReadCloser
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	cutOff func()
 }
 
 func (b *attemptBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
 		err = withCause(b.ctx, err)
+		if errors.Is(err, errAttemptTimeout) {
+			b.cutOff()
+		}
 	}
 
 	return n, err
@@ -222,11 +237,13 @@ func (b *attemptBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// undialed reports whether err shows that no connection was made, so nothing reached the API.
-func undialed(err error) bool {
+// unsent reports whether err shows that the request never left: no connection to the API or to
+// a proxy was made, or the API's certificate was not trusted.
+func unsent(err error) bool {
 	var opErr *net.OpError
+	var certErr *tls.CertificateVerificationError
 
-	return errors.As(err, &opErr) && opErr.Op == "dial"
+	return errors.As(err, &certErr) || (errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect"))
 }
 
 // waitsOut reports whether the client tries a request again after a 429 at all.
@@ -257,8 +274,8 @@ func temporary(status int) bool {
 }
 
 // serverErrorWait returns the wait before a retry after a 5xx: firstWait doubled per retry, capped
-// at longestServerErrorWait, plus or minus 20 percent, or what a usable Retry-After asks for. It
-// reports false, with what was asked, when that is more than longestRetryAfter.
+// at longestServerErrorWait, plus or minus 20 percent, or what a usable Retry-After asks for and up
+// to 20 percent more. It reports false, with what was asked, when that is over longestRetryAfter.
 func (r *retryTransport) serverErrorWait(retry int, response *http.Response) (time.Duration, bool) {
 	asked, ok := retryAfter(response.Header.Get("Retry-After"))
 	switch {
@@ -288,15 +305,15 @@ func (r *retryTransport) refusalWait(notBefore time.Time) (time.Duration, string
 	wait := min(r.jitter(doubled(firstRefusalWait, longestRefusalWait, int(r.turns.refusals.Load()))), left)
 	if asked > wait {
 		// What the API asks for is the least to wait.
-		wait = max(asked, min(r.atLeast(asked), left))
+		wait = min(r.atLeast(asked), left)
 	}
 
 	return wait, ""
 }
 
-// tooLong is why an answer that asks to wait longer than the client does is not tried again.
-func tooLong(asked time.Duration) string {
-	return fmt.Sprintf("the API asks to wait %s, longer than the client waits", asked.Round(time.Second))
+// tooLong is why an answer that asks to wait longer than the client ever does is not tried again.
+func tooLong(asked, most time.Duration) string {
+	return fmt.Sprintf("the API asks to wait %s, and the client waits at most %s", asked.Round(time.Second), most.Round(time.Second))
 }
 
 // doubled returns first doubled as many times as times says, longest at most.
@@ -320,31 +337,31 @@ func (r *retryTransport) atLeast(asked time.Duration) time.Duration {
 	return asked + time.Duration(0.2*r.randFloat()*float64(asked)).Round(time.Millisecond)
 }
 
-// logWait says why nothing goes for wait, and how much of rateLimitTimeout is used and left.
+// logWait says why nothing goes for wait, and how much of rateLimitTimeout was used and was left
+// before it.
 func (r *retryTransport) logWait(req *http.Request, wait time.Duration) {
-	if r.logger == nil {
-		return
-	}
-
 	used := r.turns.used(r.rateLimitTimeout)
-	attributes := append(
-		requestAttrs(req),
+	r.log(
+		req,
+		"superspace answered 429, waiting",
 		slog.Int("refused", int(r.turns.refusals.Load())+1),
 		slog.Duration("wait", wait),
 		slog.Duration("waited", used),
-		slog.Duration("left", r.rateLimitTimeout-used-wait),
+		slog.Duration("left", r.rateLimitTimeout-used),
 	)
-	r.logger.LogAttrs(req.Context(), slog.LevelWarn, "superspace answered 429, waiting", attributes...)
 }
 
 // giveUp notes on req's call why its answer is not tried again, for the error, and logs it.
 func (r *retryTransport) giveUp(req *http.Request, reason string) {
 	callOf(req).note = reason
-	if r.logger == nil {
-		return
-	}
+	r.log(req, "superspace request not tried again", slog.String("reason", reason))
+}
 
-	r.logger.LogAttrs(req.Context(), slog.LevelWarn, "superspace request not tried again", append(requestAttrs(req), slog.String("reason", reason))...)
+// log writes a line at Warn about req, when the client has a logger.
+func (r *retryTransport) log(req *http.Request, message string, attributes ...slog.Attr) {
+	if r.logger != nil {
+		r.logger.LogAttrs(req.Context(), slog.LevelWarn, message, append(requestAttrs(req), attributes...)...)
+	}
 }
 
 // longestRetryAfter is the longest Retry-After the retries after a 5xx wait for; a longer one
@@ -389,15 +406,21 @@ func endOf(ctx context.Context) error {
 	return fmt.Errorf("%w: %w", err, cause)
 }
 
-// withCause adds why ctx ended to err when err does not hold it already: Go's HTTP/2 transport
-// fails such a request with the context's error, which loses the cause.
+// withCause adds to err what it lacks of why ctx ended: Go fails a request whose context ended
+// with the context's error over HTTP/2 and with the cause over HTTP/1, so one of them is lost.
 func withCause(ctx context.Context, err error) error {
-	cause := context.Cause(ctx)
-	switch {
-	case cause == nil || errors.Is(err, cause):
+	ended, cause := ctx.Err(), context.Cause(ctx)
+	if ended == nil {
 		return err
-	case errors.Is(err, ctx.Err()):
+	}
+
+	switch hasEnd, hasCause := errors.Is(err, ended), errors.Is(err, cause); {
+	case hasEnd && hasCause:
+		return err
+	case hasEnd:
 		return fmt.Errorf("%w: %w", err, cause)
+	case hasCause:
+		return fmt.Errorf("%w: %w", ended, err)
 	default:
 		return fmt.Errorf("%w: %w", err, endOf(ctx))
 	}

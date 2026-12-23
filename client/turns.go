@@ -8,11 +8,11 @@ import (
 )
 
 // turns lets the requests of a Client go. A request that got a 429 takes the turn and keeps it
-// until the API answers it; only the first in line can go before it.
+// until the API answers it with something other than a 429; at most one other goes before it.
 type turns struct {
-	// line is held by the first request in line, so only that one can still go before a refused one.
+	// line lets one request at a time wait for turn, so at most one goes before a refused request.
 	line lock
-	// turn is held by the request that may go.
+	// turn is held while a refused request is waited out; any other takes and releases it to go.
 	turn lock
 	// kept says a request that got a 429 has the turn.
 	kept atomic.Bool
@@ -66,16 +66,16 @@ func (t *turns) refused(wait time.Duration) {
 	t.last = time.Now()
 }
 
-// answered starts the count again: the API answered something other than a 429.
-func (t *turns) answered() {
+// resetRefusals starts the count again: the API answered something other than a 429.
+func (t *turns) resetRefusals() {
 	t.refusals.Store(0)
 }
 
 // used returns how long the tries refused in a row have waited together; the caller holds the
-// turn. Refusals that ended longer than expiry ago count no more.
+// turn. The count starts again once the last of them is older than expiry.
 func (t *turns) used(expiry time.Duration) time.Duration {
 	if t.refusals.Load() > 0 && time.Since(t.last) > expiry {
-		t.answered()
+		t.resetRefusals()
 	}
 	if t.refusals.Load() == 0 {
 		return 0
@@ -100,8 +100,13 @@ func newLock() lock {
 	return make(lock, 1)
 }
 
-// take holds the lock once it is free, or returns why ctx ended when that comes first.
+// take holds the lock once it is free, or returns why ctx ended when that comes first, as it
+// does for a context that ended before.
 func (l lock) take(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return endOf(ctx)
+	}
+
 	select {
 	case l <- struct{}{}:
 		return nil

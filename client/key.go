@@ -21,12 +21,12 @@ func keyOf(key string) apiKey {
 	return func() string { return key }
 }
 
-// Format writes the stand-in for every fmt verb.
+// Format writes hidden for every fmt verb.
 func (apiKey) Format(state fmt.State, _ rune) {
 	_, _ = io.WriteString(state, hidden)
 }
 
-// MarshalJSON encodes the stand-in.
+// MarshalJSON encodes hidden.
 func (apiKey) MarshalJSON() ([]byte, error) {
 	return json.Marshal(hidden)
 }

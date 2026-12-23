@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alserda-nl/go-superspace/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -213,6 +217,26 @@ func TestRetryTransport_StopsWaitingWhenTheContextEnds(t *testing.T) {
 	assert.EqualError(t, err, "waiting 5s to send it again after a 503: context canceled: the run was stopped")
 }
 
+func TestRetryTransport_ClosesTheBodyItWouldSendAgainWhenTheWaitEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel()
+
+		return stubResponse(http.StatusServiceUnavailable, nil, ""), nil
+	})
+	again := &closableBody{Reader: strings.NewReader("{}")}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, "https://control.superspace.nl/api/dns_zones/z/records/r", strings.NewReader("{}"))
+	require.NoError(t, err)
+	request.GetBody = func() (io.ReadCloser, error) { return again, nil }
+	retries := newRetries(next, 3)
+	retries.firstWait = time.Hour
+
+	_, err = retries.RoundTrip(request)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.True(t, again.closed.Load())
+}
+
 func TestRetryTransport_WaitsWhatTheAnswerAsksFor(t *testing.T) {
 	next := &recordingTransport{responses: []*http.Response{
 		stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {"0"}}, ""),
@@ -326,7 +350,7 @@ func TestRetryTransport_NamesALaterAttemptThatGotNoAnswer(t *testing.T) {
 					}
 				}))
 
-				err := client.send(t.Context(), http.MethodGet, []string{"dns_zones"}, nil)
+				err := client.callWithoutResult(t.Context(), http.MethodGet, []string{"dns_zones"}, nil)
 
 				assert.ErrorIs(t, err, io.EOF)
 				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones: attempt 2, after a %d: EOF", status))
@@ -564,6 +588,32 @@ func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testin
 			expected: "dial tcp: connection refused",
 		},
 		{
+			name:   "a POST whose connection broke while it waited for the answer",
+			method: http.MethodPost,
+			failure: &net.OpError{
+				Op:  "read",
+				Net: "tcp",
+				Err: errors.New("connection reset by peer"),
+			},
+			expected: "read tcp: connection reset by peer; the API may have stored the record, so read the zone before creating it again",
+		},
+		{
+			name:   "a POST that reached no proxy",
+			method: http.MethodPost,
+			failure: &net.OpError{
+				Op:  "proxyconnect",
+				Net: "tcp",
+				Err: errors.New("connection refused"),
+			},
+			expected: "proxyconnect tcp: connection refused",
+		},
+		{
+			name:     "a POST to a server whose certificate is not trusted",
+			method:   http.MethodPost,
+			failure:  &tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")},
+			expected: "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+		},
+		{
 			name:     "a DELETE whose answer did not come",
 			method:   http.MethodDelete,
 			failure:  io.ErrUnexpectedEOF,
@@ -581,6 +631,56 @@ func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testin
 
 			require.ErrorIs(t, err, testCase.failure)
 			assert.EqualError(t, err, testCase.expected)
+		})
+	}
+}
+
+func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {
+	client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: io.ErrUnexpectedEOF}
+	}))
+
+	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
+
+	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored the record, so read the zone before creating it again")
+}
+
+func TestRetryTransport_LogsAWaitBeforeItWaits(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		expected string
+	}{
+		{
+			name:     "after a 503",
+			status:   http.StatusServiceUnavailable,
+			expected: `level=WARN msg="superspace answered a 5xx, waiting" call=0 method=GET path=/api/dns_zones/z status=503 wait=11s`,
+		},
+		{
+			name:     "after a 429",
+			status:   http.StatusTooManyRequests,
+			expected: `level=WARN msg="superspace answered 429, waiting" call=0 method=GET path=/api/dns_zones/z refused=1 wait=11s waited=0s left=11m0s`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var output bytes.Buffer
+				retries := newRetries(&recordingTransport{responses: []*http.Response{
+					stubResponse(testCase.status, http.Header{"Retry-After": {"10"}}, ""),
+				}}, 3)
+				retries.logger = slog.New(slog.NewTextHandler(&output, nil))
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/dns_zones/z", nil)
+				require.NoError(t, err)
+
+				_, err = retries.RoundTrip(request)
+
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Contains(t, output.String(), testCase.expected)
+			})
 		})
 	}
 }

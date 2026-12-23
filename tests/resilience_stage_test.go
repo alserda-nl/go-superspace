@@ -111,13 +111,18 @@ func (s *resilienceStage) the_log_warns_of_the_wait() *resilienceStage {
 	return s
 }
 
-// the_log_has_a_line_per_attempt checks the lines of the scenario's own calls.
+// the_log_has_a_line_per_attempt checks the lines of the attempts of the scenario's own calls.
 func (s *resilienceStage) the_log_has_a_line_per_attempt(lines ...string) *resilienceStage {
-	logged := strings.Split(strings.TrimSpace(s.log.String()), "\n")
-	s.require.GreaterOrEqual(len(logged), len(lines), "the log's lines")
+	var attempts []string
+	for line := range strings.SplitSeq(strings.TrimSpace(s.log.String()), "\n") {
+		if strings.Contains(line, `msg="superspace request"`) {
+			attempts = append(attempts, line)
+		}
+	}
+	s.require.GreaterOrEqual(len(attempts), len(lines), "the log's lines of attempts")
 
 	// The lines before them are those of reading the target.
-	for i, line := range logged[len(logged)-len(lines):] {
+	for i, line := range attempts[len(attempts)-len(lines):] {
 		s.assert.Contains(line, lines[i])
 	}
 

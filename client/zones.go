@@ -33,7 +33,7 @@ func (a *ZonesArea) List(ctx context.Context) ([]models.Zone, error) {
 			"page":     {strconv.Itoa(page)},
 			"per_page": {strconv.Itoa(zonesPerPage)},
 		}
-		listed, err := callFor[[]models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey}, query, nil, zonesKey)
+		listed, err := callFor[[]models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey}, query, nil, zonesKey, "id")
 		if err != nil {
 			return nil, err
 		}

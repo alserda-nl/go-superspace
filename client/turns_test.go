@@ -273,8 +273,10 @@ func TestRateLimit_OnlyTheFirstInLineGoesBeforeARequestRefusedLate(t *testing.T)
 		}
 		all.Wait()
 
-		// x was first in line when late was refused; y and z go after late is answered.
-		assert.Equal(t, []string{"/api/late", "/api/early", "/api/early", "/api/x", "/api/late", "/api/y", "/api/z"}, api.paths)
+		// x was first in line when late was refused; y and z go after late is answered, at one moment.
+		require.Len(t, api.paths, 7)
+		assert.Equal(t, []string{"/api/late", "/api/early", "/api/early", "/api/x", "/api/late"}, api.paths[:5])
+		assert.ElementsMatch(t, []string{"/api/y", "/api/z"}, api.paths[5:])
 	})
 }
 
@@ -340,11 +342,16 @@ func TestRateLimit_AGiveUpCountsNoMoreOnceItsTimeHasPassedAgain(t *testing.T) {
 		require.Error(t, callOne(t.Context(), client, "a"), "a uses up the 3 seconds")
 
 		atOnce := callOne(t.Context(), client, "b")
-		time.Sleep(3*time.Second + time.Millisecond)
-		later := callOne(t.Context(), client, "c")
+		time.Sleep(2 * time.Second)
+		soon := callOne(t.Context(), client, "c")
+		time.Sleep(time.Second)
+		api.restart()
+		later := callOne(t.Context(), client, "d")
 
 		require.Error(t, atOnce, "a refused request fails while the 3 seconds count")
-		assert.NoError(t, later, "3 seconds without a refusal start the count again")
+		require.Error(t, soon, "and still does two seconds after the last wait")
+		require.NoError(t, later, "3 seconds after the last wait the count starts again")
+		assert.Equal(t, []time.Duration{0, answerTime + time.Second}, api.times, "d waits the first wait of a new count")
 	})
 }
 
@@ -358,8 +365,8 @@ func TestRateLimit_LogsHowFarAWaitIsAndThatItGivesUp(t *testing.T) {
 		err := callOne(t.Context(), client, "a")
 
 		require.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests: Rate limit exceeded (after 3 attempts); the client waited 3s in all while the API answered 429")
-		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=2s`)
-		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=2 wait=2s waited=1s left=0s`)
+		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=3s`)
+		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=2 wait=2s waited=1s left=2s`)
 		assert.Contains(t, output.String(), `level=WARN msg="superspace request not tried again" call=1 method=GET path=/api/a reason="the client waited 3s in all while the API answered 429"`)
 	})
 }
@@ -561,7 +568,7 @@ func TestRateLimit_LogsEachWait(t *testing.T) {
 
 		require.NoError(t, callOne(t.Context(), client, "a"))
 
-		assert.Contains(t, output.String(), `level=WARN msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=10m59s`)
+		assert.Contains(t, output.String(), `level=WARN msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=11m0s`)
 		assert.Equal(t, 1, strings.Count(output.String(), "waiting"), "a wait should be one line")
 	})
 }
@@ -761,7 +768,7 @@ func retriesOf(t *testing.T, client *Client) *retryTransport {
 
 // callOne reads path under the endpoint.
 func callOne(ctx context.Context, client *Client, path string) error {
-	return client.send(ctx, http.MethodGet, []string{path}, nil)
+	return client.callWithoutResult(ctx, http.MethodGet, []string{path}, nil)
 }
 
 // callAll reads the paths at the same time, a millisecond apart so that they line up in order.

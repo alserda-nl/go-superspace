@@ -26,21 +26,21 @@ func (a *RecordsArea) Get(ctx context.Context, zoneID, recordID string) (*models
 }
 
 // Create adds a record, also when the zone holds an equal one, and returns it as the API stored
-// it. After a 5xx or no answer the API may have stored it: read the zone before creating it
-// again. Package normalize gives the form of a name and a value to send.
+// it. After a 5xx, no answer or an answer it cannot read, the API may have stored it: read the
+// zone before creating it again. Package normalize gives the form of a name and a value to send.
 func (a *RecordsArea) Create(ctx context.Context, zoneID string, record models.RecordCreate) (*models.Record, error) {
 	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, recordBody{Record: record}, recordKey, "id")
 }
 
 // Update changes the fields of a record that change sets.
 func (a *RecordsArea) Update(ctx context.Context, zoneID, recordID string, change models.RecordUpdate) error {
-	return a.client.send(ctx, http.MethodPatch, recordPath(zoneID, recordID), recordBody{Record: change})
+	return a.client.callWithoutResult(ctx, http.MethodPatch, recordPath(zoneID, recordID), recordBody{Record: change})
 }
 
 // Delete removes a record. It is sent again after a 5xx, so ErrNotFound can mean that this call
 // removed the record.
 func (a *RecordsArea) Delete(ctx context.Context, zoneID, recordID string) error {
-	return a.client.send(ctx, http.MethodDelete, recordPath(zoneID, recordID), nil)
+	return a.client.callWithoutResult(ctx, http.MethodDelete, recordPath(zoneID, recordID), nil)
 }
 
 func recordsPath(zoneID string) []string {

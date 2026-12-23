@@ -15,7 +15,8 @@ const jsonMediaType = "application/json"
 // textShown is how many characters of a body an error's text shows: some are a whole HTML page.
 const textShown = 300
 
-// maybeStored ends the error of a create that can have reached the API without an answer that says so.
+// maybeStored ends the error of a create that the API can have carried out: one without an answer,
+// or with one that does not say it was refused.
 const maybeStored = "the API may have stored the record, so read the zone before creating it again"
 
 // The errors to match with errors.Is.
@@ -47,8 +48,13 @@ type APIError struct {
 
 	// note is what the retries add to the text: why they did not try again.
 	note string
-	// cut says the body broke off, so an empty one does not show that the ID is unknown.
-	cut bool
+	// cause is why the answer could not be read whole or its redirect was not followed, if so.
+	cause error
+}
+
+// Unwrap returns why the answer could not be read whole or its redirect was not followed, if so.
+func (e *APIError) Unwrap() error {
+	return e.cause
 }
 
 // Error describes the call and the API's answer in one line.
@@ -64,9 +70,15 @@ func (e *APIError) Error() string {
 			parts++
 		}
 	}
-	// The API's 404 for a path it does not have says no more than its status.
-	if e.StatusCode == http.StatusNotFound && parts == 0 && len(e.Messages) > 0 {
-		text += ": the API does not know this path"
+	// The API's two 404s say no more than their status, so the text says which one this is.
+	switch {
+	case e.Is(ErrNotFound):
+		text += ": the API does not know an ID in this path"
+	case e.StatusCode == http.StatusNotFound && parts == 0 && len(e.Messages) > 0:
+		text = fmt.Sprintf("%s: the API does not know this path; check the endpoint, %s by default", text, defaultEndpoint)
+	}
+	if e.cause != nil {
+		text = fmt.Sprintf("%s: %s", text, e.cause)
 	}
 	if e.Code != "" {
 		text = fmt.Sprintf("%s (%s)", text, e.Code)
@@ -77,7 +89,8 @@ func (e *APIError) Error() string {
 	if e.note != "" {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
-	if e.Method == http.MethodPost && serverError(e.StatusCode) {
+	// A 4xx refuses a create, and so does a 5xx that another attempt does not change.
+	if e.Method == http.MethodPost && (serverError(e.StatusCode) || e.StatusCode < http.StatusBadRequest) {
 		text = fmt.Sprintf("%s; %s", text, maybeStored)
 	}
 
@@ -89,7 +102,7 @@ func (e *APIError) Error() string {
 func (e *APIError) Is(target error) bool {
 	switch target {
 	case ErrNotFound:
-		return e.StatusCode == http.StatusNotFound && len(e.Messages) == 0 && e.Text == "" && !e.cut
+		return e.StatusCode == http.StatusNotFound && len(e.Messages) == 0 && e.Text == "" && e.cause == nil
 	case ErrUnauthorized:
 		return e.StatusCode == http.StatusUnauthorized
 	}
@@ -97,8 +110,8 @@ func (e *APIError) Is(target error) bool {
 	return false
 }
 
-// newAPIError reads an answer that is no success into an APIError.
-func newAPIError(method, path string, status int, body []byte) *APIError {
+// newAPIError reads an answer that is no success into an APIError, its texts without the key.
+func newAPIError(method, path string, status int, body []byte, hide func(string) string) *APIError {
 	apiErr := &APIError{
 		Method:     method,
 		Path:       path,
@@ -119,13 +132,13 @@ func newAPIError(method, path string, status int, body []byte) *APIError {
 	}
 	for _, message := range messages {
 		if message = strings.TrimSuffix(message, "\r"); message != "" {
-			apiErr.Messages = append(apiErr.Messages, message)
+			apiErr.Messages = append(apiErr.Messages, hide(message))
 		}
 	}
 
-	apiErr.Code = answered.Code
+	apiErr.Code = hide(answered.Code)
 	if len(apiErr.Messages) == 0 {
-		apiErr.Text = strings.TrimSpace(string(body))
+		apiErr.Text = hide(strings.TrimSpace(string(body)))
 	}
 
 	return apiErr

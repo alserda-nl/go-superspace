@@ -20,6 +20,8 @@ const (
 	defaultRetryWait  = 200 * time.Millisecond
 	// defaultRateLimitTimeout outlasts the 10 minutes the API's documentation counts requests in.
 	defaultRateLimitTimeout = 11 * time.Minute
+	// pingAfter is how long an HTTP/2 connection may be silent before the client checks it.
+	pingAfter = 15 * time.Second
 )
 
 // Client calls the Superspace DNS API. It is safe for concurrent use, and all its calls wait
@@ -53,7 +55,7 @@ type config struct {
 	retryWait time.Duration
 	// rateLimitTimeout is how long refused requests are tried again.
 	rateLimitTimeout time.Duration
-	// logger gets one line per attempt and per wait after a 429; nil logs nothing.
+	// logger gets the log's lines; nil logs nothing.
 	logger *slog.Logger
 }
 
@@ -79,14 +81,16 @@ func WithEndpoint(endpoint string) Option {
 	return func(c *config) { c.endpoint = endpoint }
 }
 
-// WithHTTPClient makes the Client send through a copy of httpClient, with its transport and that
-// transport's timeouts. Its Timeout also cuts a wait after a 429.
+// WithHTTPClient makes the Client send through a copy of httpClient, with its transport as it is
+// set up. Its Timeout also cuts a wait after a 429, and its CheckRedirect is asked after the
+// Client's own checks, in place of Go's stop after 10 redirects.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *config) { c.httpClient = httpClient }
 }
 
 // WithLogger turns logging on: a line per attempt, at Debug, or at Warn when it got no answer, a
-// 429 or a 5xx other than 501, and a line at Warn per wait after a 429. Never a header or a body.
+// 429 or a 5xx other than 501, and a line at Warn per wait before another attempt and when the
+// client gives up on a wait. Never a header or a body.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
@@ -98,8 +102,8 @@ func WithMaxRetries(maxRetries int) Option {
 }
 
 // WithRetryWait sets the wait after a call's first 5xx, 200 milliseconds by default; 0 tries again
-// at once. It doubles per retry up to 5 seconds, which a longer wait counts as, give or take 20
-// percent. A Retry-After of up to a minute replaces it.
+// at once. It doubles per retry, 5 seconds at most, plus or minus 20 percent. A Retry-After of up
+// to a minute replaces it, with up to 20 percent on top.
 func WithRetryWait(wait time.Duration) Option {
 	return func(c *config) { c.retryWait = wait }
 }
@@ -127,7 +131,7 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 	if err := checkKey(apiKey); err != nil {
 		return nil, err
 	}
-	endpoint, err := parseEndpoint(strings.TrimRight(cfg.endpoint, "/"))
+	endpoint, err := parseEndpoint(cfg.endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +172,7 @@ func checkKey(key string) error {
 func transports(key apiKey, cfg config, endpoint *url.URL) http.RoundTripper {
 	base := cfg.httpClient.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = pinging(http.DefaultTransport)
 	}
 
 	logged := base
@@ -191,16 +195,15 @@ func transports(key apiKey, cfg config, endpoint *url.URL) http.RoundTripper {
 const maxRedirects = 10
 
 // redirectCheck returns the Client's CheckRedirect. It refuses a redirect that changes the method,
-// as Go does to a write answered 301, 302 or 303, and one that leaves the endpoint, where the key
-// does not go. Any other is left to callerCheck, or to Go's default when that is nil.
+// as Go does to a write answered 301, 302 or 303, and one to another scheme or host than the
+// endpoint's, where the key does not go. Any other is left to callerCheck, or to Go's default.
 func redirectCheck(endpoint *url.URL, callerCheck func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		status := req.Response.StatusCode
 		if req.Method != via[0].Method {
-			return fmt.Errorf("a %d to %s would turn the %s into a %s", status, req.URL.EscapedPath(), via[0].Method, req.Method)
+			return fmt.Errorf("the redirect to %s would turn the %s into a %s", req.URL.EscapedPath(), via[0].Method, req.Method)
 		}
 		if !onEndpoint(req.URL, endpoint) {
-			return fmt.Errorf("a %d would send the request to %s://%s, off the client's endpoint", status, req.URL.Scheme, req.URL.Host)
+			return fmt.Errorf("the redirect would send the request to %s://%s, not to the endpoint's scheme and host", req.URL.Scheme, req.URL.Host)
 		}
 		if callerCheck != nil {
 			return callerCheck(req, via)
@@ -226,8 +229,30 @@ func newRetryTransport(next http.RoundTripper, cfg config) *retryTransport {
 	}
 }
 
-// parseEndpoint returns the endpoint parsed when it is https, or http to this machine, without a
-// user or a query, and fails with ErrInvalidConfig otherwise.
+// pinging returns a copy of base that checks a silent HTTP/2 connection with a ping, as Go goes on
+// sending over one that died. It returns base itself when that is no *http.Transport.
+func pinging(base http.RoundTripper) http.RoundTripper {
+	transport, ok := base.(*http.Transport)
+	if !ok {
+		return base
+	}
+
+	transport = transport.Clone()
+	settings := http.HTTP2Config{}
+	if transport.HTTP2 != nil {
+		settings = *transport.HTTP2
+	}
+	if settings.SendPingTimeout == 0 {
+		settings.SendPingTimeout = pingAfter
+	}
+	transport.HTTP2 = &settings
+
+	return transport
+}
+
+// parseEndpoint returns the endpoint parsed, without the slashes at its end, when it is https, or
+// http to this machine, without a user, a query or a fragment. It fails with ErrInvalidConfig
+// otherwise.
 func parseEndpoint(address string) (*url.URL, error) {
 	parsed, err := url.Parse(address)
 	if err != nil {
@@ -239,13 +264,18 @@ func parseEndpoint(address string) (*url.URL, error) {
 	switch {
 	case parsed.User != nil:
 		return nil, fmt.Errorf("%w: the endpoint %q holds a user or password; give the key to New instead", ErrInvalidConfig, shown)
-	case parsed.RawQuery != "":
-		return nil, fmt.Errorf("%w: the endpoint %q was given with a query; leave the query out", ErrInvalidConfig, shown)
-	case (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":"):
-		return nil, fmt.Errorf("%w: the endpoint %q needs https://, a host and no empty port, as in %s", ErrInvalidConfig, shown, defaultEndpoint)
+	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "":
+		return nil, fmt.Errorf("%w: the endpoint %q was given with a query or a fragment; leave it out", ErrInvalidConfig, shown)
+	case (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "":
+		return nil, fmt.Errorf("%w: the endpoint %q needs https:// and a host, as in %s", ErrInvalidConfig, shown, defaultEndpoint)
+	case strings.HasSuffix(parsed.Host, ":"):
+		return nil, fmt.Errorf("%w: the endpoint %q has a colon without a port", ErrInvalidConfig, shown)
 	case parsed.Scheme == "http" && !isLoopback(parsed.Hostname()):
 		return nil, fmt.Errorf("%w: the endpoint %q would send the key unencrypted; http is for this machine only", ErrInvalidConfig, shown)
 	}
+
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	parsed.RawPath = strings.TrimRight(parsed.RawPath, "/")
 
 	return parsed, nil
 }
@@ -264,5 +294,5 @@ func schemeHostAndPath(address *url.URL) string {
 
 // isLoopback reports whether host is this machine: localhost or a loopback address.
 func isLoopback(host string) bool {
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
