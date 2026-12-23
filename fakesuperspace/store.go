@@ -80,7 +80,7 @@ func (z *zone) aliasClash(added *storedRecord) bool {
 }
 
 // newRecord returns the record a create makes in z, or the texts and code of its refusal.
-// The fake puts the record type's text first, then the TTL's, the value's and any other.
+// The order of the texts is the fake's own rule: the record type's first, then the TTL's, the value's and any other.
 func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	added := &storedRecord{Name: storedName(z.Name, sent["name"])}
 	added.TTL = 14400
@@ -103,7 +103,7 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	if added.Name != nil && slices.ContainsFunc(strings.Split(*added.Name, "."), tooLong) {
 		problems = append(problems, "The domain name is not valid\r")
 	}
-	// A type that cannot be created is refused for its type alone, whatever its name holds: the fake's own rule.
+	// A type that cannot be created is not also refused for a clash of names: the fake's own rule.
 	if added.Type.Creatable() && z.aliasClash(added) {
 		problems = append(problems, "The record with the same name already exists.\r")
 	}
@@ -146,7 +146,7 @@ func (r *storedRecord) setType(sent any) ([]string, string) {
 	switch {
 	case r.Type.Creatable():
 		return nil, ""
-	// The API lets no client create these four types, nor 16, which has no name in models.
+	// The API lets no client create these types; 16 has no name in models.
 	case slices.Contains([]models.RecordType{models.TypeRedirect, models.TypePullZone, models.TypePTR, models.TypeScript, 16}, r.Type):
 		return []string{"This record type cannot be created here. Contact support if you need it."}, "record_type_not_allowed"
 	// The API calls Flatten unknown; answering so for every other number is the fake's own rule.
@@ -172,6 +172,7 @@ func (r *storedRecord) change(fields map[string]any) []string {
 
 // apply sets on r the fields that are sent, and returns what is wrong with them.
 func (r *storedRecord) apply(fields map[string]any) []string {
+	// Null empties the comment; doing so for one that is not text is the fake's own rule.
 	if sent, present := fields["comment"]; present {
 		r.Comment = nil
 		if comment, ok := sent.(string); ok {
@@ -185,7 +186,7 @@ func (r *storedRecord) apply(fields map[string]any) []string {
 	_, value := fields["value"]
 	_, priority := fields["priority"]
 	service := r.Type == models.TypeSVCB || r.Type == models.TypeHTTPS
-	// A priority sent alone changes the number in front of an SVCB or HTTPS value.
+	// A priority sent alone changes the number in front of an SVCB or HTTPS value; null leaves it: the fake's own rule.
 	if value || (priority && service) {
 		problems = append(problems, r.setValue(fields)...)
 	}
@@ -329,8 +330,8 @@ func tidyHost(value string) (string, string) {
 }
 
 // tidyService returns an SVCB or HTTPS value with its number in front, and that number as the priority.
-// A priority goes in front of a value sent without a number, and replaces the number when it is sent alone.
-// With a number and a priority both sent, the fake lets the priority win: that is its own rule.
+// A priority goes in front of a value sent without a number, and replaces the number when sent alone.
+// The fake's own rules: a priority sent beside a number wins, and a value with neither stays as it is.
 func tidyService(value string, priority *int, sentPriority bool) (string, *int) {
 	first, rest, _ := strings.Cut(value, " ")
 	number, err := strconv.Atoi(first)

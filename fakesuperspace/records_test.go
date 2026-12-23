@@ -3,6 +3,7 @@ package fakesuperspace_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,19 @@ func TestFake_APathThatStepsUpReachesNoRecord(t *testing.T) {
 	assert.Len(t, fake.Requests(), 2)
 }
 
+func TestFake_ReadsAnEscapedIDAsAnID(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	path := recordPath(zone.ID, url.PathEscape("../../"+zone.ID))
+
+	response, answer := call(t, fake, http.MethodGet, path, fakesuperspace.APIKey, "")
+
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
+	assert.Equal(t, "text/html", response.Header.Get("Content-Type"))
+	assert.Empty(t, answer)
+	assert.Equal(t, path, fake.Requests()[0].Path)
+}
+
 func TestFake_AnUnknownIDIsAnEmpty404(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
@@ -221,6 +235,12 @@ func TestFake_ABodyWithoutTheWrapperIsA400(t *testing.T) {
 			body:   "ttl=600",
 		},
 		{
+			name:   "change with null in the wrapper",
+			method: http.MethodPatch,
+			path:   recordPath(zone.ID, record.ID),
+			body:   `{"dns_record": null}`,
+		},
+		{
 			name:   "change with a list in the wrapper",
 			method: http.MethodPatch,
 			path:   recordPath(zone.ID, record.ID),
@@ -245,9 +265,21 @@ func TestFake_ABodyWithoutTheWrapperIsA400(t *testing.T) {
 			response, answer := call(t, fake, test.method, test.path, fakesuperspace.APIKey, test.body)
 
 			assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+			assert.Equal(t, "application/json; charset=utf-8", response.Header.Get("Content-Type"))
 			assert.JSONEq(t, `{"status": 400, "error": "Bad Request"}`, answer)
 		})
 	}
+}
+
+func TestFake_TakesTheWrapperBesideAnotherKey(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	body := `{"dns_record": {"name": "www", "value": "192.0.2.1"}, "other": 1}`
+
+	response, _ := call(t, fake, http.MethodPost, recordsPath(zone.ID), fakesuperspace.APIKey, body)
+
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Len(t, readZoneRecords(t, fake, zone.ID), 1)
 }
 
 func TestFake_ADeleteTwiceIsNotFound(t *testing.T) {
@@ -335,6 +367,7 @@ func TestFake_TheSameRecordTwiceIsTwoRecords(t *testing.T) {
 func TestFake_TwoTypesOnOneName(t *testing.T) {
 	address := map[string]any{"record_type": 0, "name": "www", "value": "192.0.2.1"}
 	nameless := map[string]any{"record_type": 0, "value": "192.0.2.1"}
+	capitals := map[string]any{"record_type": 2, "name": "WWW", "value": "target.example.org"}
 	elsewhere := map[string]any{"record_type": 2, "name": "other", "value": "target.example.org"}
 	text := map[string]any{"record_type": 3, "name": "www", "value": "text"}
 	mail := map[string]any{"record_type": 4, "name": "www", "value": "mail.example.org", "priority": 10}
@@ -395,6 +428,12 @@ func TestFake_TwoTypesOnOneName(t *testing.T) {
 			expected: http.StatusOK,
 		},
 		{
+			name:     "a CNAME in other capitals than an A",
+			first:    address,
+			second:   capitals,
+			expected: http.StatusOK,
+		},
+		{
 			name:     "a CNAME beside a record without a name",
 			first:    nameless,
 			second:   alias,
@@ -419,7 +458,7 @@ func TestFake_TwoTypesOnOneName(t *testing.T) {
 	}
 }
 
-func TestFake_RefusesATypeNoClientCreatesForItsTypeAlone(t *testing.T) {
+func TestFake_DoesNotCheckForAClashOnATypeNoClientCreates(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
 	create(t, fake, zone.ID, map[string]any{"record_type": models.TypeCNAME, "name": "www", "value": "target.example.org"})
@@ -571,6 +610,63 @@ func TestFake_ARefusedChangeLeavesTheRecordAsItWas(t *testing.T) {
 			assert.Equal(t, created, readRecord(t, fake, zone.ID, created))
 		})
 	}
+}
+
+func TestFake_AChangeChecksOnlyTheFieldsItSends(t *testing.T) {
+	tests := []struct {
+		name   string
+		change map[string]any
+	}{
+		{
+			name:   "a TTL, on a record without the priority its type needs",
+			change: map[string]any{"ttl": 600},
+		},
+		{
+			name:   "a priority, on a record whose value a create refuses",
+			change: map[string]any{"priority": 5},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fake := fakesuperspace.New(t)
+			zone := fake.SeedZone("example.com")
+			record := fake.SeedRecord(zone.ID, models.Record{
+				Type:  models.TypeMX,
+				Name:  "www",
+				Value: "one",
+				TTL:   300,
+			})
+
+			status, _ := send(t, fake, http.MethodPatch, recordPath(zone.ID, record.ID), test.change)
+
+			assert.Equal(t, http.StatusAccepted, status)
+			assertHolds(t, test.change, read(t, fake, recordPath(zone.ID, record.ID))["dns_record"])
+		})
+	}
+}
+
+func TestFake_AChangeStoresNullForAFieldInAnotherForm(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	created := create(t, fake, zone.ID, map[string]any{"name": "www", "value": "192.0.2.1", "comment": "text", "record_tag": "tag", "weight": 10})
+	change := map[string]any{"comment": 5, "record_tag": 5, "weight": "2"}
+
+	status, _ := send(t, fake, http.MethodPatch, recordPath(zone.ID, idOf(t, created)), change)
+
+	assert.Equal(t, http.StatusAccepted, status)
+	assertHolds(t, map[string]any{"comment": "text", "record_tag": "tag", "weight": 10}, created)
+	assertHolds(t, map[string]any{"comment": nil, "record_tag": nil, "weight": nil}, readRecord(t, fake, zone.ID, created))
+}
+
+func TestFake_HoldsAHugeNumberWithinWhatItKeepsExact(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	record := map[string]any{"record_type": models.TypeSRV, "name": "_sip._tcp", "value": "sip.example.org", "priority": -1e300, "weight": 0, "port": 1e300}
+
+	actual := create(t, fake, zone.ID, record)
+
+	assertHolds(t, map[string]any{"priority": -(1 << 53), "port": 1 << 53}, actual)
 }
 
 func TestFake_ACreatedRecordHoldsEveryField(t *testing.T) {
@@ -787,7 +883,28 @@ func TestFake_APrioritySentBesideANumberInFrontWins(t *testing.T) {
 	assertHolds(t, map[string]any{"value": `2 . alpn="h2"`, "priority": 2}, actual)
 }
 
-// asGiven returns seeded without what SeedRecord fills in for given: an ID, the times and the site's JSON.
+func TestFake_AServiceValueWithoutANumberOrAPriorityStays(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+
+	actual := create(t, fake, zone.ID, map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": `. alpn="h2"`})
+
+	assertHolds(t, map[string]any{"value": `. alpn="h2"`, "priority": nil}, actual)
+}
+
+func TestFake_APriorityChangedToNullKeepsTheNumberInFront(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	created := create(t, fake, zone.ID, map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": `1 . alpn="h2"`})
+
+	status, _ := send(t, fake, http.MethodPatch, recordPath(zone.ID, idOf(t, created)), map[string]any{"priority": nil})
+
+	assert.Equal(t, http.StatusAccepted, status)
+	assertHolds(t, map[string]any{"value": `1 . alpn="h2"`, "priority": 1}, readRecord(t, fake, zone.ID, created))
+}
+
+// asGiven returns seeded without what SeedRecord fills in for given: an ID and the times.
+// It takes the site as given too: the test compares the site's JSON apart.
 func asGiven(given, seeded models.Record) models.Record {
 	seeded.Site = given.Site
 	if given.ID == "" {
@@ -828,6 +945,22 @@ func TestFake_KeepsARecordNoClientCanCreate(t *testing.T) {
 			},
 		},
 		{
+			name: "a record with every field a type can have",
+			record: models.Record{
+				Type:     models.TypeSRV,
+				Name:     "_sip._tcp",
+				Value:    "sip.example.org",
+				TTL:      300,
+				Priority: new(10),
+				Weight:   new(20),
+				Port:     new(5060),
+				Flags:    new(1),
+				Tag:      new("issue"),
+				Comment:  "text",
+				Site:     json.RawMessage(`{"id":"0d000000-0000-4000-8000-000000000002"}`),
+			},
+		},
+		{
 			name: "a record with an ID and its times",
 			record: models.Record{
 				ID:        "0e000000-0000-4000-8000-000000000001",
@@ -857,6 +990,9 @@ func TestFake_KeepsARecordNoClientCanCreate(t *testing.T) {
 			assert.Equal(t, seeded, actual.Record)
 			assert.Equal(t, test.record, asGiven(test.record, seeded))
 			assert.Equal(t, test.record.HasSite(), seeded.HasSite())
+			if test.record.HasSite() {
+				assert.JSONEq(t, string(test.record.Site), string(seeded.Site))
+			}
 			assert.NotEmpty(t, seeded.ID)
 			assert.False(t, seeded.CreatedAt.IsZero())
 			assert.False(t, seeded.UpdatedAt.IsZero())

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// newRoutes returns the routes; serve holds the lock while one of them runs.
+// newRoutes returns the routes; answer holds the lock while one of them runs.
 func (s *Server) newRoutes() *http.ServeMux {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/", unknownPath)
@@ -132,7 +132,7 @@ func refuse(w http.ResponseWriter, code string, problems ...string) {
 	writeJSON(w, http.StatusUnprocessableEntity, body)
 }
 
-// unknownPath answers every request as the API answers one that accepts JSON.
+// unknownPath answers as the API does to a request that accepts JSON; doing so for every request is the fake's own rule.
 func unknownPath(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]any{"status": http.StatusNotFound, "error": "Not Found"})
 }

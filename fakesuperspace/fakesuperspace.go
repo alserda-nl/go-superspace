@@ -1,6 +1,7 @@
 // Package fakesuperspace is an in-memory Superspace DNS API for tests.
-// It answers the routes that list and read zones and that create, read, change and delete records.
-// Where the API's answer is not known it follows a rule of its own, marked as such in the code.
+// It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it; a create or a change
+// sends its fields in a "dns_record" object.
+// Where the API's answer is not known the fake follows a rule of its own, marked as such in the code.
 package fakesuperspace
 
 import (
@@ -50,8 +51,8 @@ type Server struct {
 }
 
 // New starts a fake that logs every request to t and stops when the test ends.
-// It fails t for a queued failure that no request took. Call its methods from the test that
-// called New: a subtest that seeds or queues needs a fake of its own.
+// It fails t for a queued failure that no request took. A subtest that seeds, locks or queues
+// needs a fake of its own, since a misuse stops the test that called New.
 func New(t testing.TB) *Server {
 	t.Helper()
 
@@ -69,9 +70,10 @@ func (s *Server) stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if left := len(s.failures) + len(s.failuresAfterWrite); left > 0 {
-		s.t.Errorf("fakesuperspace: the test ended with %d queued failures no request took: %v of FailNext, %v of FailNextAfterWrite",
-			left, s.failures, s.failuresAfterWrite)
+	// A test that failed or was skipped did not get to its requests.
+	if len(s.failures)+len(s.failuresAfterWrite) > 0 && !s.t.Failed() && !s.t.Skipped() {
+		s.t.Errorf("fakesuperspace: queued failures that no request took: FailNext %v, FailNextAfterWrite %v; queue fewer, or send the requests they are for",
+			s.failures, s.failuresAfterWrite)
 	}
 }
 
@@ -104,9 +106,9 @@ func (s *Server) SeedZone(name string) models.Zone {
 	return seeded
 }
 
-// SeedRecord stores record as given, in the form the API returns, filling an empty ID and zero times.
-// It makes no check, so it also takes a record with a site or of a type only the platform makes,
-// which follow Superspace's API documentation. An unknown zone fails the test.
+// SeedRecord stores record as given, filling only an empty ID and zero times: write names and values
+// as the API returns them. Nothing is checked, so it also takes what no client can create, such as a
+// record with a site or a models.TypePullZone, both as Superspace's API documentation describes them.
 func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 	s.t.Helper()
 	s.mu.Lock()
@@ -114,7 +116,7 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 
 	owner := s.zone(zoneID)
 	if owner == nil {
-		s.t.Fatalf("fakesuperspace: no zone %q", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
 		return models.Record{}
 	}
 
@@ -140,20 +142,20 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 }
 
 // LockForRedirect makes the record refuse a change and a delete, as Superspace's API documentation
-// says a domain redirect's record does. An unknown zone or record fails the test.
+// says a domain redirect's record does.
 func (s *Server) LockForRedirect(zoneID, recordID string) {
 	s.t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.zone(zoneID) == nil {
-		s.t.Fatalf("fakesuperspace: no zone %q", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
 		return
 	}
 
 	_, found := s.record(zoneID, recordID)
 	if found == nil {
-		s.t.Fatalf("fakesuperspace: no record %q in zone %q", recordID, zoneID)
+		s.t.Fatalf("fakesuperspace: no record with ID %q in zone %q; pass the ID that SeedRecord returned or a create answered", recordID, zoneID)
 		return
 	}
 
@@ -167,14 +169,14 @@ func (s *Server) FailNext(status, times int) {
 	s.queue(&s.failures, "FailNext", status, times)
 }
 
-// FailNextAfterWrite carries out the next times creates, changes or deletes that have the key, then
-// answers each with status and no body. A read does not take one.
+// FailNextAfterWrite lets the next times POST, PATCH and DELETE requests that have the key go through
+// as usual, stored or refused, then answers each with status and no body. A second call adds to the first.
 func (s *Server) FailNextAfterWrite(status, times int) {
 	s.t.Helper()
 	s.queue(&s.failuresAfterWrite, "FailNextAfterWrite", status, times)
 }
 
-// queue adds a failure a client can tell from an answer: a status from 400 to 599, once or more.
+// queue adds status to failures, times times; a status that is no error or a count below 1 fails the test.
 func (s *Server) queue(failures *[]int, method string, status, times int) {
 	s.t.Helper()
 
@@ -247,13 +249,14 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, body []byte, rea
 	case r.Header.Get("Authorization") != "Bearer "+APIKey:
 		refuseKey(w)
 		return "(not the fake's key, or not sent as Bearer)"
-	// The fake has no route for a path with "//" or ".." in it; that is its own rule.
+	// The fake has no route for a path with "//", ".." or a slash at the end; that is its own rule.
 	case path.Clean(sent) != sent:
 		unknownPath(w, r)
-		return ""
+		return `(a path with "//", ".." or a slash at the end has no route)`
 	}
 
-	if r.Method != http.MethodGet && len(s.failuresAfterWrite) > 0 {
+	writes := slices.Contains([]string{http.MethodPost, http.MethodPatch, http.MethodDelete}, r.Method)
+	if writes && len(s.failuresAfterWrite) > 0 {
 		carried := httptest.NewRecorder()
 		s.routes.ServeHTTP(carried, r)
 		take(&s.failuresAfterWrite, w)
@@ -266,7 +269,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, body []byte, rea
 	return ""
 }
 
-// keep adds the request to the log; the caller holds the lock.
+// keep adds the request to what Requests returns; the caller holds the lock.
 func (s *Server) keep(r *http.Request, body []byte) {
 	if len(body) == 0 {
 		body = nil

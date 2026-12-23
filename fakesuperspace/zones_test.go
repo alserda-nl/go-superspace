@@ -124,6 +124,7 @@ func TestFake_AListedZoneHasNoRecordsOrNameservers(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
 	seedAddress(fake, zone.ID)
+	before := read(t, fake, zonePath(zone.ID))
 
 	zones := listZones(t, fake, "")
 
@@ -131,6 +132,19 @@ func TestFake_AListedZoneHasNoRecordsOrNameservers(t *testing.T) {
 	assert.NotContains(t, zones[0], "records")
 	assert.NotContains(t, zones[0], "nameservers")
 	assertHolds(t, map[string]any{"id": zone.ID, "name": "example.com"}, zones[0])
+	assert.Equal(t, before, read(t, fake, zonePath(zone.ID)))
+}
+
+func TestFake_SeedZoneReturnsTheZoneItAdded(t *testing.T) {
+	fake := fakesuperspace.New(t)
+
+	actual := fake.SeedZone("example.com")
+
+	assert.Equal(t, "example.com", actual.Name)
+	assert.Equal(t, []string{"ns1.example.net", "ns2.example.net"}, actual.Nameservers)
+	assert.Equal(t, "Example", actual.Account.Name)
+	assert.Empty(t, actual.Records)
+	assert.False(t, actual.CreatedAt.IsZero())
 }
 
 func TestFake_AZoneReadHoldsItsRecordsAndNameservers(t *testing.T) {
