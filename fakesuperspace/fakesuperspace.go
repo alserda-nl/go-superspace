@@ -1,7 +1,6 @@
 // Package fakesuperspace is an in-memory Superspace DNS API for tests.
-// It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it; a create or a change
-// sends its fields in a "dns_record" object.
-// Where the API's answer is not known the fake follows a rule of its own, marked as such in the code.
+// It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it. Where the API's answer
+// is not known the fake follows a rule of its own, marked as such in the code.
 package fakesuperspace
 
 import (
@@ -70,7 +69,7 @@ func (s *Server) stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// A test that failed or was skipped did not get to its requests.
+	// A test that failed or was skipped may not have sent every request, so what is left says nothing.
 	if len(s.failures)+len(s.failuresAfterWrite) > 0 && !s.t.Failed() && !s.t.Skipped() {
 		s.t.Errorf("fakesuperspace: queued failures that no request took: FailNext %v, FailNextAfterWrite %v; queue fewer, or send the requests they are for",
 			s.failures, s.failuresAfterWrite)
@@ -107,8 +106,8 @@ func (s *Server) SeedZone(name string) models.Zone {
 }
 
 // SeedRecord stores record as given, filling only an empty ID and zero times: write names and values
-// as the API returns them. Nothing is checked, so it also takes what no client can create, such as a
-// record with a site or a models.TypePullZone, both as Superspace's API documentation describes them.
+// as the API returns them. Its name, value and type are not checked, so it also takes what no client can
+// create: a record with a site or a models.TypePullZone, as Superspace's API documentation describes them.
 func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 	s.t.Helper()
 	s.mu.Lock()
@@ -170,7 +169,8 @@ func (s *Server) FailNext(status, times int) {
 }
 
 // FailNextAfterWrite lets the next times POST, PATCH and DELETE requests that have the key go through
-// as usual, stored or refused, then answers each with status and no body. A second call adds to the first.
+// as usual, stored or refused, then answers each with status and no body. A second call adds to the
+// first. A request whose path the fake has no route for because of a "//", "." or ".." takes none.
 func (s *Server) FailNextAfterWrite(status, times int) {
 	s.t.Helper()
 	s.queue(&s.failuresAfterWrite, "FailNextAfterWrite", status, times)
@@ -249,10 +249,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, body []byte, rea
 	case r.Header.Get("Authorization") != "Bearer "+APIKey:
 		refuseKey(w)
 		return "(not the fake's key, or not sent as Bearer)"
-	// The fake has no route for a path with "//", ".." or a slash at the end; that is its own rule.
+	// The fake has no route for a path with "//", "." or "..", or with a slash at the end; that is its own rule.
 	case path.Clean(sent) != sent:
 		unknownPath(w, r)
-		return `(a path with "//", ".." or a slash at the end has no route)`
+		return `(a path with "//", "." or "..", or with a slash at the end, has no route)`
 	}
 
 	writes := slices.Contains([]string{http.MethodPost, http.MethodPatch, http.MethodDelete}, r.Method)

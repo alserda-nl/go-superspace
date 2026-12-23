@@ -87,6 +87,7 @@ func TestFake_TakesQueuedFailuresInTheirOrder(t *testing.T) {
 	withoutKey, _ := call(t, fake, http.MethodPost, recordsPath(zone.ID), "", "")
 	aRead, _ := call(t, fake, http.MethodGet, zonePath(zone.ID), fakesuperspace.APIKey, "")
 	aHead, _ := call(t, fake, http.MethodHead, zonePath(zone.ID), fakesuperspace.APIKey, "")
+	aPut, _ := call(t, fake, http.MethodPut, zonePath(zone.ID), fakesuperspace.APIKey, "")
 	created, _ := send(t, fake, http.MethodPost, recordsPath(zone.ID), record)
 	path := recordPath(zone.ID, idOf(t, readZoneRecords(t, fake, zone.ID)[0]))
 	changed, _ := send(t, fake, http.MethodPatch, path, map[string]any{"ttl": 600})
@@ -94,10 +95,10 @@ func TestFake_TakesQueuedFailuresInTheirOrder(t *testing.T) {
 	again, _ := send(t, fake, http.MethodPost, recordsPath(zone.ID), record)
 
 	actual := []int{
-		first.StatusCode, second.StatusCode, withoutKey.StatusCode, aRead.StatusCode, aHead.StatusCode,
+		first.StatusCode, second.StatusCode, withoutKey.StatusCode, aRead.StatusCode, aHead.StatusCode, aPut.StatusCode,
 		created, changed, deleted.StatusCode, again,
 	}
-	assert.Equal(t, []int{500, 502, 401, 200, 200, 503, 504, 504, 200}, actual)
+	assert.Equal(t, []int{500, 502, 401, 200, 200, 404, 503, 504, 504, 200}, actual)
 	assert.Len(t, readZoneRecords(t, fake, zone.ID), 1)
 }
 
@@ -307,7 +308,7 @@ func TestFake_LogsEveryRequestWithoutItsKey(t *testing.T) {
 		"fakesuperspace: GET /api/dns_zones?page=2 -> 401 HTTP Token: Access denied. (no key)",
 		"fakesuperspace: GET /api/nope -> 401 HTTP Token: Access denied. (not the fake's key, or not sent as Bearer)",
 		`fakesuperspace: GET /api/nope -> 404 {"error":"Not Found","status":404}`,
-		`fakesuperspace: GET /api//dns_zones -> 404 {"error":"Not Found","status":404} (a path with "//", ".." or a slash at the end has no route)`,
+		`fakesuperspace: GET /api//dns_zones -> 404 {"error":"Not Found","status":404} (a path with "//", "." or "..", or with a slash at the end, has no route)`,
 	}, test.logged)
 	assert.NotContains(t, strings.Join(test.logged, "\n"), fakesuperspace.APIKey)
 }
