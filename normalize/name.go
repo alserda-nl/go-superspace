@@ -95,7 +95,7 @@ func checkLabels(zone, name, relative string) error {
 
 	for label := range strings.SplitSeq(relative, ".") {
 		if label == "" {
-			return errors.New("holds an empty label")
+			return errors.New("holds an empty label: a dot at the start, or two dots in a row")
 		}
 
 		if len(label) > maxLabel {

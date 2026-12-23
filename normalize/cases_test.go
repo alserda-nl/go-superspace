@@ -113,8 +113,13 @@ func assertSameAfterChange(t *testing.T, row cases.Case) {
 	}
 
 	assert.False(t, changeStoresAnotherValue(row), "the change stores another value")
-	assert.Equal(t, row.Stored["name"], row.Change.Stored["name"], "the change stores another name")
 	assertSameNumbers(t, row.Change.Send, row.Change.Stored)
+
+	for _, field := range []string{"name", "record_type", "ttl"} {
+		if _, sent := row.Change.Send[field]; !sent {
+			assert.Equal(t, row.Stored[field], row.Change.Stored[field], "the change stores another %s", field)
+		}
+	}
 }
 
 func assertSameNumbers(t *testing.T, sent, stored map[string]any) {
@@ -155,11 +160,19 @@ func changesNameOrType(change *cases.Change) bool {
 	return name || kind
 }
 
-// ignoresNameOrType holds when a change sends a name or a type and the record keeps its own.
+// ignoresNameOrType holds when a change asks for another name or type and the record keeps its own.
 func ignoresNameOrType(row cases.Case) bool {
-	return changesNameOrType(row.Change) &&
-		row.Change.Stored["name"] == row.Stored["name"] &&
-		row.Change.Stored["record_type"] == row.Stored["record_type"]
+	if row.Change == nil {
+		return false
+	}
+
+	before, after := row.Stored, row.Change.Stored
+	name, _ := text(before, "name")
+	sentName, asksName := text(row.Change.Send, "name")
+	sentType, asksType := row.Change.Send["record_type"]
+	asksAnother := asksName && !normalize.SameName(cases.Zone, sentName, name) || asksType && sentType != before["record_type"]
+
+	return asksAnother && after["name"] == before["name"] && after["record_type"] == before["record_type"]
 }
 
 func storesAnotherValue(send, stored map[string]any) bool {
