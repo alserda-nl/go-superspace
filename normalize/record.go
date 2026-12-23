@@ -20,6 +20,7 @@ func sameTypeFields(a, b models.Record) bool {
 	case models.TypeCAA:
 		return sameField(a.Flags, b.Flags) && sameField(a.Tag, b.Tag)
 	default:
+		// SVCB and HTTPS carry their priority in the value, which SameValue compares.
 		return true
 	}
 }

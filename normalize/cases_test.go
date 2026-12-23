@@ -36,20 +36,44 @@ func TestCases_SentAndStoredCountAsTheSame(t *testing.T) {
 	}
 }
 
-func TestCases_ANeverRowIsOneWeCannotSend(t *testing.T) {
+func TestCases_ASentRowIsOneNormalizeLetsThrough(t *testing.T) {
+	for _, row := range cases.All() {
+		if row.Kind != cases.Sent {
+			continue
+		}
+
+		t.Run(row.Name, func(t *testing.T) {
+			assert.False(t, sendsNoName(row), "sends no name")
+			assert.False(t, refusesName(row), "normalize refuses the name")
+			assert.False(t, changesNameOrType(row.Change), "the change sends a name or a type")
+		})
+	}
+}
+
+func TestCases_ANeverRowIsRefusedOrStoredAsSomethingElse(t *testing.T) {
 	for _, row := range cases.All() {
 		if row.Kind != cases.Never {
 			continue
 		}
 
 		t.Run(row.Name, func(t *testing.T) {
-			cannotSend := refusesName(row) ||
-				changesNameOrType(row.Change) ||
-				storesAnotherName(row) ||
-				storesAnotherValue(row.Send, row.Stored) ||
-				changeStoresAnotherValue(row.Change)
+			reasons := map[string]bool{
+				"it sends no name":                  sendsNoName(row),
+				"normalize refuses its name":        refusesName(row),
+				"its change sends a name or a type": changesNameOrType(row.Change),
+				"the API stores another name":       storesAnotherName(row),
+				"the API stores another value":      storesAnotherValue(row.Send, row.Stored),
+				"its change stores another value":   changeStoresAnotherValue(row),
+			}
 
-			assert.True(t, cannotSend)
+			var held []string
+			for reason, holds := range reasons {
+				if holds {
+					held = append(held, reason)
+				}
+			}
+
+			assert.NotEmpty(t, held, "no reason to keep from sending %v, changed with %v", row.Send, row.Change)
 		})
 	}
 }
@@ -73,11 +97,16 @@ func assertSameChangedValue(t *testing.T, change *cases.Change) {
 	assert.True(t, normalize.SameValue(storedType, sent, stored), "changed value %q and %q", sent, stored)
 }
 
-// refusesName also holds for a row that sends no name.
+func sendsNoName(row cases.Case) bool {
+	_, ok := text(row.Send, "name")
+
+	return !ok
+}
+
 func refusesName(row cases.Case) bool {
 	name, ok := text(row.Send, "name")
 	if !ok {
-		return true
+		return false
 	}
 
 	_, err := normalize.Name(cases.Zone, name)
@@ -111,8 +140,19 @@ func storesAnotherValue(send, stored map[string]any) bool {
 	return hasSent && hasStored && hasType && !normalize.SameValue(storedType, sentValue, storedValue)
 }
 
-func changeStoresAnotherValue(change *cases.Change) bool {
-	return change != nil && storesAnotherValue(change.Send, change.Stored)
+// changeStoresAnotherValue holds for an accepted change whose stored value is not the one it sent,
+// or not the one the record had when the change sent none.
+func changeStoresAnotherValue(row cases.Case) bool {
+	if row.Change == nil || row.Change.Status != http.StatusAccepted {
+		return false
+	}
+
+	asked := row.Change.Send
+	if _, sent := text(asked, "value"); !sent {
+		asked = row.Stored
+	}
+
+	return storesAnotherValue(asked, row.Change.Stored)
 }
 
 func text(fields map[string]any, key string) (string, bool) {

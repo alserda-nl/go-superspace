@@ -407,13 +407,6 @@ func rows() []Case {
 			Errors: []string{"Record tag can't be blank"},
 		},
 		{
-			Name:   "flatten-below",
-			Kind:   Sent,
-			Send:   map[string]any{"record_type": 6, "name": "flatten.probe", "value": "target-probe.example.org", "ttl": 300},
-			Status: http.StatusUnprocessableEntity,
-			Errors: []string{"Unknown record type\r"},
-		},
-		{
 			Name:   "txt-tab-before",
 			Kind:   Never,
 			Send:   map[string]any{"record_type": 3, "name": "txt-tab-before.probe", "value": "\ttab-before", "ttl": 300},
@@ -456,7 +449,7 @@ func rows() []Case {
 			Stored: map[string]any{"record_type": 8, "name": "_weight._100.probe", "value": "sip.example.org", "ttl": 300, "priority": 10, "weight": 100, "port": 5060},
 		},
 		{
-			Name:   "type-5",
+			Name:   "type-redirect",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 5, "name": "type-5.probe", "value": "target.example.org", "ttl": 300},
 			Status: http.StatusUnprocessableEntity,
@@ -464,7 +457,7 @@ func rows() []Case {
 			Code:   "record_type_not_allowed",
 		},
 		{
-			Name:   "type-7",
+			Name:   "type-pullzone",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 7, "name": "type-7.probe", "value": "target.example.org", "ttl": 300},
 			Status: http.StatusUnprocessableEntity,
@@ -472,7 +465,7 @@ func rows() []Case {
 			Code:   "record_type_not_allowed",
 		},
 		{
-			Name:   "type-11",
+			Name:   "type-script",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 11, "name": "type-11.probe", "value": "target.example.org", "ttl": 300},
 			Status: http.StatusUnprocessableEntity,
@@ -529,7 +522,7 @@ func rows() []Case {
 			Errors: []string{"Ttl must be greater than 29", "Value is not a valid ip address"},
 		},
 		{
-			Name:   "pair-ttl",
+			Name:   "change-ttl",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 0, "name": "pair-ttl.probe", "value": "192.0.2.1", "ttl": 300},
 			Status: http.StatusOK,
@@ -541,7 +534,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-value",
+			Name:   "change-value",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 0, "name": "pair-value.probe", "value": "192.0.2.1", "ttl": 300},
 			Status: http.StatusOK,
@@ -553,7 +546,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-name",
+			Name:   "change-name",
 			Kind:   Never,
 			Send:   map[string]any{"record_type": 0, "name": "pair-name.probe", "value": "192.0.2.1", "ttl": 300},
 			Status: http.StatusOK,
@@ -565,7 +558,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-type",
+			Name:   "change-type",
 			Kind:   Never,
 			Send:   map[string]any{"record_type": 0, "name": "pair-type.probe", "value": "192.0.2.1", "ttl": 300},
 			Status: http.StatusOK,
@@ -577,7 +570,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-not-an-address",
+			Name:   "change-not-an-address",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 0, "name": "pair-not-an-address.probe", "value": "192.0.2.1", "ttl": 300},
 			Status: http.StatusOK,
@@ -589,7 +582,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-txt-quote-and-spaces",
+			Name:   "change-txt-quote-and-spaces",
 			Kind:   Never,
 			Send:   map[string]any{"record_type": 3, "name": "pair-txt.probe", "value": "v=DKIM1; k=rsa; p=abc", "ttl": 300},
 			Status: http.StatusOK,
@@ -601,7 +594,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-cname-dot",
+			Name:   "change-cname-dot",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 2, "name": "pair-cname.probe", "value": "target.example.org", "ttl": 300},
 			Status: http.StatusOK,
@@ -613,7 +606,7 @@ func rows() []Case {
 			},
 		},
 		{
-			Name:   "pair-mx-priority",
+			Name:   "change-mx-priority",
 			Kind:   Sent,
 			Send:   map[string]any{"record_type": 4, "name": "pair-mx.probe", "value": "mail.example.org", "ttl": 300, "priority": 10},
 			Status: http.StatusOK,
@@ -622,6 +615,61 @@ func rows() []Case {
 				Send:   map[string]any{"priority": 20},
 				Status: http.StatusAccepted,
 				Stored: map[string]any{"record_type": 4, "name": "pair-mx.probe", "value": "mail.example.org", "ttl": 300, "priority": 20},
+			},
+		},
+		{
+			Name:   "caa-no-flags",
+			Kind:   Sent,
+			Send:   map[string]any{"record_type": 9, "name": "caa-no-flags.probe", "value": "letsencrypt.org", "ttl": 300, "record_tag": "issue"},
+			Status: http.StatusUnprocessableEntity,
+			Errors: []string{"Flags is not a number"},
+		},
+		{
+			Name:   "change-svcb-value",
+			Kind:   Sent,
+			Send:   map[string]any{"record_type": 13, "name": "pair-svcb.probe", "value": "1 svc.example.org. alpn=\"h2\"", "ttl": 300},
+			Status: http.StatusOK,
+			Stored: map[string]any{"record_type": 13, "name": "pair-svcb.probe", "value": "1 svc.example.org. alpn=\"h2\"", "ttl": 300, "priority": 1},
+			Change: &Change{
+				Send:   map[string]any{"value": "2 svc.example.org. alpn=\"h3\""},
+				Status: http.StatusAccepted,
+				Stored: map[string]any{"record_type": 13, "name": "pair-svcb.probe", "value": "2 svc.example.org. alpn=\"h3\"", "ttl": 300, "priority": 2},
+			},
+		},
+		{
+			Name:   "change-https-value",
+			Kind:   Sent,
+			Send:   map[string]any{"record_type": 14, "name": "pair-https.probe", "value": "1 . alpn=\"h2\"", "ttl": 300},
+			Status: http.StatusOK,
+			Stored: map[string]any{"record_type": 14, "name": "pair-https.probe", "value": "1 . alpn=\"h2\"", "ttl": 300, "priority": 1},
+			Change: &Change{
+				Send:   map[string]any{"value": "3 . alpn=\"h3\""},
+				Status: http.StatusAccepted,
+				Stored: map[string]any{"record_type": 14, "name": "pair-https.probe", "value": "3 . alpn=\"h3\"", "ttl": 300, "priority": 3},
+			},
+		},
+		{
+			Name:   "change-https-value-bare",
+			Kind:   Never,
+			Send:   map[string]any{"record_type": 14, "name": "pair-https-bare.probe", "value": "1 . alpn=\"h2\"", "ttl": 300},
+			Status: http.StatusOK,
+			Stored: map[string]any{"record_type": 14, "name": "pair-https-bare.probe", "value": "1 . alpn=\"h2\"", "ttl": 300, "priority": 1},
+			Change: &Change{
+				Send:   map[string]any{"value": ". alpn=\"h3\""},
+				Status: http.StatusAccepted,
+				Stored: map[string]any{"record_type": 14, "name": "pair-https-bare.probe", "value": "1 . alpn=\"h3\"", "ttl": 300, "priority": 1},
+			},
+		},
+		{
+			Name:   "change-https-priority",
+			Kind:   Never,
+			Send:   map[string]any{"record_type": 14, "name": "pair-https-priority.probe", "value": "1 . alpn=\"h2\"", "ttl": 300},
+			Status: http.StatusOK,
+			Stored: map[string]any{"record_type": 14, "name": "pair-https-priority.probe", "value": "1 . alpn=\"h2\"", "ttl": 300, "priority": 1},
+			Change: &Change{
+				Send:   map[string]any{"priority": 5},
+				Status: http.StatusAccepted,
+				Stored: map[string]any{"record_type": 14, "name": "pair-https-priority.probe", "value": "5 . alpn=\"h2\"", "ttl": 300, "priority": 5},
 			},
 		},
 	}

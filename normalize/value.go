@@ -9,12 +9,14 @@ import (
 )
 
 // Value returns value in the form to send: a host name loses its final dot.
+// A value of only a dot, and one that would still end in a dot, stay as written.
 func Value(t models.RecordType, value string) string {
-	if !holdsHost(t) || value == "." {
+	trimmed, dotted := strings.CutSuffix(value, ".")
+	if !holdsHost(t) || !dotted || trimmed == "" || strings.HasSuffix(trimmed, ".") {
 		return value
 	}
 
-	return strings.TrimSuffix(value, ".")
+	return trimmed
 }
 
 // SameValue reports whether two values of a record of type t mean the same.

@@ -10,7 +10,7 @@ import (
 )
 
 func TestSameRecord(t *testing.T) {
-	a := func(name string, ttl int) models.Record {
+	address := func(name string, ttl int) models.Record {
 		return models.Record{
 			Type:  models.TypeA,
 			Name:  name,
@@ -23,6 +23,13 @@ func TestSameRecord(t *testing.T) {
 		Name:  "www",
 		Value: "192.0.2.1",
 		TTL:   300,
+	}
+	cname := func(value string) models.Record {
+		return models.Record{
+			Type:  models.TypeCNAME,
+			Name:  "www",
+			Value: value,
+		}
 	}
 	https := func(priority *int) models.Record {
 		return models.Record{
@@ -68,14 +75,14 @@ func TestSameRecord(t *testing.T) {
 	}{
 		{
 			name:     "name in another spelling",
-			a:        a("WWW", 300),
-			b:        a("www", 300),
+			a:        address("WWW", 300),
+			b:        address("www", 300),
 			expected: true,
 		},
 		{
 			name:     "another TTL",
-			a:        a("www", 300),
-			b:        a("www", 600),
+			a:        address("www", 300),
+			b:        address("www", 600),
 			expected: true,
 		},
 		{
@@ -86,8 +93,8 @@ func TestSameRecord(t *testing.T) {
 		},
 		{
 			name:     "another name",
-			a:        a("www", 300),
-			b:        a("www2", 300),
+			a:        address("www", 300),
+			b:        address("www2", 300),
 			expected: false,
 		},
 		{
@@ -133,8 +140,32 @@ func TestSameRecord(t *testing.T) {
 			expected: false,
 		},
 		{
+			name:     "CNAME to another target",
+			a:        cname("a.example.org"),
+			b:        cname("b.example.org"),
+			expected: false,
+		},
+		{
+			name:     "CNAME target with capitals and a dot",
+			a:        cname("A.example.org."),
+			b:        cname("a.example.org"),
+			expected: true,
+		},
+		{
+			name:     "MX priority unset on both sides",
+			a:        mx(nil),
+			b:        mx(nil),
+			expected: true,
+		},
+		{
+			name:     "MX with one priority",
+			a:        mx(new(10)),
+			b:        mx(new(10)),
+			expected: true,
+		},
+		{
 			name:     "A and AAAA",
-			a:        a("www", 300),
+			a:        address("www", 300),
 			b:        aaaa,
 			expected: false,
 		},

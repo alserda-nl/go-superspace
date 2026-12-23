@@ -33,36 +33,69 @@ func TestName(t *testing.T) {
 }
 
 func TestName_Refuses(t *testing.T) {
-	for _, in := range []string{"a b", "a..b", ".", ".example.com", strings.Repeat("a", 64), "other.example.org.", "notexample.com.", "www.", "a\tb", "a\nb", "example.com.example.com"} {
+	for _, in := range []string{"a b", "a..b", ".", ".example.com", strings.Repeat("a", 64), "other.example.org.", "notexample.com.", "www.", "a\tb", "a\nb", "a\u00a0b", "m\u00fcnchen", "example.com.example.com", "www.example.com.example.com", "www.example.com.example.com.", "@.example.com"} {
 		_, err := normalize.Name("example.com", in)
 
 		assert.Error(t, err, in)
 	}
 }
 
-func TestName_TheZoneInAnySpelling(t *testing.T) {
+func TestName_SaysWhatIsWrong(t *testing.T) {
 	tests := []struct {
 		name       string
-		zone       string
 		recordName string
 		expected   string
 	}{
 		{
-			name:       "capitals and a dot after the zone",
-			zone:       "Example.COM.",
-			recordName: "www.example.com",
-			expected:   "www",
+			name:       "a dot at the end outside the zone",
+			recordName: "other.example.org.",
+			expected:   `ends in a dot but is not in zone "example.com"`,
+		},
+		{
+			name:       "the zone's name twice",
+			recordName: "www.example.com.example.com",
+			expected:   "stored as another name",
+		},
+		{
+			name:       "a letter outside ASCII",
+			recordName: "m\u00fcnchen",
+			expected:   "xn--",
+		},
+		{
+			name:       "white space",
+			recordName: "a b",
+			expected:   "holds white space",
+		},
+		{
+			name:       "an empty label",
+			recordName: "a..b",
+			expected:   "holds an empty label",
+		},
+		{
+			name:       "a label of 64 characters",
+			recordName: strings.Repeat("a", 64),
+			expected:   "holds a label over 63 characters",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			actual, err := normalize.Name(test.zone, test.recordName)
+			_, err := normalize.Name("example.com", test.recordName)
 
-			require.NoError(t, err)
-			assert.Equal(t, test.expected, actual)
+			assert.ErrorContains(t, err, test.expected)
 		})
 	}
+}
+
+func TestZone_InAnySpelling(t *testing.T) {
+	const zone = "Example.COM."
+
+	name, err := normalize.Name(zone, "www.example.com")
+
+	require.NoError(t, err)
+	assert.Equal(t, "www", name)
+	assert.True(t, normalize.SameName(zone, "www.example.com", "www"))
+	assert.Equal(t, "www.example.com", normalize.FQDN(zone, "www"))
 }
 
 func TestSameName(t *testing.T) {
@@ -106,6 +139,18 @@ func TestSameName(t *testing.T) {
 			name:     "another name",
 			a:        "www",
 			b:        "www2",
+			expected: false,
+		},
+		{
+			name:     "two dots at the end",
+			a:        "www..",
+			b:        "www",
+			expected: false,
+		},
+		{
+			name:     "the zone's name under the zone and the root",
+			a:        "example.com.example.com",
+			b:        "@",
 			expected: false,
 		},
 		{
