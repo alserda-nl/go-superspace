@@ -1,6 +1,6 @@
 // Package cases holds the table of what the API answers to a create and to a change, for this
-// module's tests. Every row has "probe" in its name or its value: a test against a real zone puts
-// a label of its own there, to find and remove what it made.
+// module's tests. Every row has "probe" in its name or its value: a test against a real zone
+// replaces it with a label of its own, to find and remove what it made.
 package cases
 
 // Kind says whether a row's request is one to send.
@@ -8,10 +8,10 @@ type Kind int
 
 // The kinds of a row.
 const (
-	// Sent is a request the API refuses, or accepts and stores as what normalize counts as the same.
+	// Sent is any request that is not Never: the API refuses it, or stores what normalize counts as the same.
 	Sent Kind = iota
 	// Never is a request to keep from sending: normalize refuses its name, it sends no name, or the
-	// API accepts it and stores something other than what was asked.
+	// API accepts its create or its change and stores something other than what was asked.
 	Never
 )
 
@@ -19,7 +19,7 @@ const (
 type Case struct {
 	Name   string // unique, the subtest's name
 	Kind   Kind
-	Send   map[string]any // the dns_record object of the create: plain strings, ints and nil; record_type is a models.RecordType
+	Send   map[string]any // the dns_record object of the create: plain strings, ints and nil; record_type is the number of a models.RecordType
 	Status int            // 200 or 422
 	Stored map[string]any // for a 200: record_type, name, value and ttl, and each other field that is set
 	Errors []string       // the refusal's texts, as the API sends them

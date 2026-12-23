@@ -3,6 +3,7 @@ package cases_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,6 +49,7 @@ func assertAnswer(t *testing.T, row cases.Case) {
 	case http.StatusUnprocessableEntity:
 		assert.NotEmpty(t, row.Errors)
 		assert.Empty(t, row.Stored)
+		assert.Nil(t, row.Change)
 	default:
 		assert.Failf(t, "unexpected status", "%d", row.Status)
 	}
@@ -59,6 +61,8 @@ func assertChange(t *testing.T, change *cases.Change) {
 	if change == nil {
 		return
 	}
+
+	assert.NotEmpty(t, change.Send)
 
 	switch change.Status {
 	case http.StatusAccepted:
@@ -85,17 +89,27 @@ func assertFields(t *testing.T, row cases.Case) {
 	t.Helper()
 
 	known := []string{"record_type", "name", "value", "ttl", "priority", "weight", "port", "flags", "record_tag", "comment"}
-	sets := []map[string]any{row.Send, row.Stored}
-	if row.Change != nil {
-		sets = append(sets, row.Change.Send, row.Change.Stored)
+	sent := known
+
+	// The row unknown-field holds the API's answer to a field it does not know.
+	if row.Name == "unknown-field" {
+		sent = append(slices.Clone(known), "bogus")
+
+		assert.Contains(t, row.Send, "bogus")
 	}
 
-	for _, fields := range sets {
-		for name := range fields {
-			// The row unknown-field sends this one on purpose.
-			if name != "bogus" {
-				assert.Contains(t, known, name)
-			}
-		}
+	assertKnown(t, sent, row.Send)
+	assertKnown(t, known, row.Stored)
+	if row.Change != nil {
+		assertKnown(t, known, row.Change.Send)
+		assertKnown(t, known, row.Change.Stored)
+	}
+}
+
+func assertKnown(t *testing.T, known []string, fields map[string]any) {
+	t.Helper()
+
+	for name := range fields {
+		assert.Contains(t, known, name)
 	}
 }

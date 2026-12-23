@@ -39,6 +39,14 @@ func TestSameRecord(t *testing.T) {
 			Priority: priority,
 		}
 	}
+	svcb := func(priority *int) models.Record {
+		return models.Record{
+			Type:     models.TypeSVCB,
+			Name:     "www",
+			Value:    `1 svc.example.org. alpn="h2"`,
+			Priority: priority,
+		}
+	}
 	mx := func(priority *int) models.Record {
 		return models.Record{
 			Type:     models.TypeMX,
@@ -83,6 +91,12 @@ func TestSameRecord(t *testing.T) {
 			name:     "another TTL",
 			a:        address("www", 300),
 			b:        address("www", 600),
+			expected: true,
+		},
+		{
+			name:     "SVCB priority unset and 1",
+			a:        svcb(nil),
+			b:        svcb(new(1)),
 			expected: true,
 		},
 		{
@@ -178,4 +192,19 @@ func TestSameRecord(t *testing.T) {
 			assert.Equal(t, test.expected, actual)
 		})
 	}
+}
+
+func TestSameRecord_InAnotherZone(t *testing.T) {
+	full := models.Record{
+		Type:  models.TypeA,
+		Name:  "www.example.org",
+		Value: "192.0.2.1",
+	}
+	relative := models.Record{
+		Type:  models.TypeA,
+		Name:  "www",
+		Value: "192.0.2.1",
+	}
+
+	assert.True(t, normalize.SameRecord("example.org", full, relative))
 }

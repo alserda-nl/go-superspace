@@ -12,10 +12,15 @@ import (
 const maxLabel = 63
 
 // Name returns name in the form to send: lower case and relative to zone, or the zone's name for its root.
-// It refuses a name that is no DNS name, and one the API would store under another name.
+// It refuses white space, a character outside ASCII, an empty or too long label, and a name the
+// API would store under another name.
 func Name(zone, name string) (string, error) {
+	if strings.ContainsFunc(name, unicode.IsSpace) {
+		return "", fmt.Errorf("name %q holds white space", name)
+	}
+
 	if strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) {
-		return "", fmt.Errorf("name %q holds a character outside ASCII; write such a name in its xn-- form", name)
+		return "", fmt.Errorf("name %q holds a character outside ASCII; an internationalized name goes in its xn-- form", name)
 	}
 
 	zone = zoneName(zone)
@@ -24,13 +29,16 @@ func Name(zone, name string) (string, error) {
 		return zone, nil
 	}
 
-	if err := checkLabels(zone, relative); err != nil {
+	if err := checkLabels(zone, name, relative); err != nil {
 		return "", fmt.Errorf("name %q %w", name, err)
 	}
 
-	// The API cuts the zone's name off a name and reads "@" as the root, so it would not keep such a result.
-	if again, rootAgain := relativeName(zone, relative); rootAgain || again != relative {
-		return "", fmt.Errorf("name %q repeats the zone's name or names its root, so it would be stored as another name", name)
+	// The API cuts the zone's name off the end of a name and reads "@" as the root.
+	switch {
+	case relative == "@":
+		return "", fmt.Errorf(`name %q puts "@" before the zone's name; write "@" alone for the zone's root`, name)
+	case relative == zone, strings.HasSuffix(relative, "."+zone):
+		return "", fmt.Errorf("name %q holds the zone's name twice; write it once or leave it out", name)
 	}
 
 	return relative, nil
@@ -78,15 +86,11 @@ func relativeName(zone, name string) (string, bool) {
 	return name, false
 }
 
-// checkLabels returns what keeps relative from being a name in zone.
-func checkLabels(zone, relative string) error {
-	if strings.ContainsFunc(relative, unicode.IsSpace) {
-		return errors.New("holds white space")
-	}
-
-	// The API stores a dot left at the end as part of the name.
-	if strings.HasSuffix(relative, ".") && relative != "." {
-		return fmt.Errorf("ends in a dot but is not in zone %q", zone)
+// checkLabels returns what is wrong with relative, worded to follow the name in Name's error.
+func checkLabels(zone, name, relative string) error {
+	// The API stores a single dot left at the end as part of the name.
+	if strings.HasSuffix(relative, ".") && relative != "." && !strings.Contains(name, "..") {
+		return fmt.Errorf("ends in a dot, so it reads as a full name outside zone %q; leave the dot off a name in the zone", zone)
 	}
 
 	for label := range strings.SplitSeq(relative, ".") {

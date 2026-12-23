@@ -31,7 +31,8 @@ func TestCases_SentAndStoredCountAsTheSame(t *testing.T) {
 			assert.NoError(t, err)
 			assert.True(t, normalize.SameName(cases.Zone, sentName, storedName), "name %q and %q", sentName, storedName)
 			assert.True(t, normalize.SameValue(storedType, sentValue, storedValue), "value %q and %q", sentValue, storedValue)
-			assertSameChangedValue(t, row.Change)
+			assertSameNumbers(t, row.Send, row.Stored)
+			assertSameAfterChange(t, row)
 		})
 	}
 }
@@ -51,6 +52,33 @@ func TestCases_ASentRowIsOneNormalizeLetsThrough(t *testing.T) {
 }
 
 func TestCases_ANeverRowIsRefusedOrStoredAsSomethingElse(t *testing.T) {
+	const (
+		noName        = "it sends no name"
+		refusedName   = "normalize refuses its name"
+		ignoredChange = "the API ignores the name or type its change sends"
+		otherValue    = "the API stores another value"
+		changedValue  = "its change stores another value"
+	)
+
+	expected := map[string]string{
+		"name-relative-dot":           refusedName,
+		"name-space":                  refusedName,
+		"name-label-64":               refusedName,
+		"root-absent":                 noName,
+		"https-priority-apart":        otherValue,
+		"txt-outer-quotes":            otherValue,
+		"txt-spaces":                  otherValue,
+		"txt-tab-before":              otherValue,
+		"txt-tab-after":               otherValue,
+		"txt-break-before":            otherValue,
+		"txt-break-after":             otherValue,
+		"change-name":                 ignoredChange,
+		"change-type":                 ignoredChange,
+		"change-txt-quote-and-spaces": changedValue,
+		"change-https-value-bare":     changedValue,
+		"change-https-priority":       changedValue,
+	}
+
 	for _, row := range cases.All() {
 		if row.Kind != cases.Never {
 			continue
@@ -58,12 +86,11 @@ func TestCases_ANeverRowIsRefusedOrStoredAsSomethingElse(t *testing.T) {
 
 		t.Run(row.Name, func(t *testing.T) {
 			reasons := map[string]bool{
-				"it sends no name":                  sendsNoName(row),
-				"normalize refuses its name":        refusesName(row),
-				"its change sends a name or a type": changesNameOrType(row.Change),
-				"the API stores another name":       storesAnotherName(row),
-				"the API stores another value":      storesAnotherValue(row.Send, row.Stored),
-				"its change stores another value":   changeStoresAnotherValue(row),
+				noName:        sendsNoName(row),
+				refusedName:   refusesName(row),
+				ignoredChange: ignoresNameOrType(row),
+				otherValue:    storesAnotherValue(row.Send, row.Stored),
+				changedValue:  changeStoresAnotherValue(row),
 			}
 
 			var held []string
@@ -73,28 +100,31 @@ func TestCases_ANeverRowIsRefusedOrStoredAsSomethingElse(t *testing.T) {
 				}
 			}
 
-			assert.NotEmpty(t, held, "no reason to keep from sending %v, changed with %v", row.Send, row.Change)
+			assert.Equal(t, []string{expected[row.Name]}, held)
 		})
 	}
 }
 
-func assertSameChangedValue(t *testing.T, change *cases.Change) {
+func assertSameAfterChange(t *testing.T, row cases.Case) {
 	t.Helper()
 
-	if change == nil || change.Status != http.StatusAccepted {
+	if row.Change == nil || row.Change.Status != http.StatusAccepted {
 		return
 	}
 
-	sent, ok := text(change.Send, "value")
-	if !ok {
-		return
+	assert.False(t, changeStoresAnotherValue(row), "the change stores another value")
+	assert.Equal(t, row.Stored["name"], row.Change.Stored["name"], "the change stores another name")
+	assertSameNumbers(t, row.Change.Send, row.Change.Stored)
+}
+
+func assertSameNumbers(t *testing.T, sent, stored map[string]any) {
+	t.Helper()
+
+	for _, field := range []string{"record_type", "ttl", "priority", "weight", "port", "flags"} {
+		if number, ok := sent[field].(int); ok {
+			assert.Equal(t, number, stored[field], field)
+		}
 	}
-
-	stored, hasStored := text(change.Stored, "value")
-	storedType, hasType := recordType(change.Stored)
-
-	require.True(t, hasStored && hasType)
-	assert.True(t, normalize.SameValue(storedType, sent, stored), "changed value %q and %q", sent, stored)
 }
 
 func sendsNoName(row cases.Case) bool {
@@ -125,11 +155,11 @@ func changesNameOrType(change *cases.Change) bool {
 	return name || kind
 }
 
-func storesAnotherName(row cases.Case) bool {
-	sent, hasSent := text(row.Send, "name")
-	stored, hasStored := text(row.Stored, "name")
-
-	return hasSent && hasStored && !normalize.SameName(cases.Zone, sent, stored)
+// ignoresNameOrType holds when a change sends a name or a type and the record keeps its own.
+func ignoresNameOrType(row cases.Case) bool {
+	return changesNameOrType(row.Change) &&
+		row.Change.Stored["name"] == row.Stored["name"] &&
+		row.Change.Stored["record_type"] == row.Stored["record_type"]
 }
 
 func storesAnotherValue(send, stored map[string]any) bool {

@@ -33,7 +33,7 @@ func TestName(t *testing.T) {
 }
 
 func TestName_Refuses(t *testing.T) {
-	for _, in := range []string{"a b", "a..b", ".", ".example.com", strings.Repeat("a", 64), "other.example.org.", "notexample.com.", "www.", "a\tb", "a\nb", "a\u00a0b", "m\u00fcnchen", "example.com.example.com", "www.example.com.example.com", "www.example.com.example.com.", "@.example.com"} {
+	for _, in := range []string{"a b", "a..b", ".", ".example.com", strings.Repeat("a", 64), "other.example.org.", "notexample.com.", "www.", "a\tb", "a\nb", "a\rb", "a\u00a0b", "m\u00fcnchen", "\u212Aube", "www..example.com", "example.com.example.com", "www.example.com.example.com", "www.example.com.example.com.", "@.example.com"} {
 		_, err := normalize.Name("example.com", in)
 
 		assert.Error(t, err, in)
@@ -49,12 +49,17 @@ func TestName_SaysWhatIsWrong(t *testing.T) {
 		{
 			name:       "a dot at the end outside the zone",
 			recordName: "other.example.org.",
-			expected:   `ends in a dot but is not in zone "example.com"`,
+			expected:   `reads as a full name outside zone "example.com"`,
 		},
 		{
 			name:       "the zone's name twice",
 			recordName: "www.example.com.example.com",
-			expected:   "stored as another name",
+			expected:   "holds the zone's name twice",
+		},
+		{
+			name:       "an at sign before the zone's name",
+			recordName: "@.example.com",
+			expected:   `puts "@" before the zone's name`,
 		},
 		{
 			name:       "a letter outside ASCII",
@@ -67,8 +72,23 @@ func TestName_SaysWhatIsWrong(t *testing.T) {
 			expected:   "holds white space",
 		},
 		{
+			name:       "a no-break space",
+			recordName: "a\u00a0b",
+			expected:   "holds white space",
+		},
+		{
 			name:       "an empty label",
 			recordName: "a..b",
+			expected:   "holds an empty label",
+		},
+		{
+			name:       "an empty label before the zone's name",
+			recordName: "www..example.com",
+			expected:   "holds an empty label",
+		},
+		{
+			name:       "only a dot",
+			recordName: ".",
 			expected:   "holds an empty label",
 		},
 		{
@@ -85,6 +105,12 @@ func TestName_SaysWhatIsWrong(t *testing.T) {
 			assert.ErrorContains(t, err, test.expected)
 		})
 	}
+}
+
+func TestName_RefusesALetterThatLowersToTheZone(t *testing.T) {
+	_, err := normalize.Name("kube.example", "\u212Aube.example")
+
+	assert.Error(t, err)
 }
 
 func TestZone_InAnySpelling(t *testing.T) {

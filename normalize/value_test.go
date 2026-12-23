@@ -164,6 +164,20 @@ func TestSameValue(t *testing.T) {
 			expected:   false,
 		},
 		{
+			name:       "SVCB parameter in other capitals",
+			recordType: models.TypeSVCB,
+			a:          `1 svc.example.org. alpn="h2"`,
+			b:          `1 svc.example.org. alpn="H2"`,
+			expected:   false,
+		},
+		{
+			name:       "TXT with and without a dot at the end",
+			recordType: models.TypeTXT,
+			a:          "a.",
+			b:          "a",
+			expected:   false,
+		},
+		{
 			name:       "CNAME with capitals and a dot",
 			recordType: models.TypeCNAME,
 			a:          "Target.example.org.",
