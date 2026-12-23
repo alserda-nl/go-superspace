@@ -9,20 +9,20 @@ import (
 )
 
 func (s *Server) listZones(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	listed := make([]zone, 0, len(s.zones))
 	for _, stored := range s.zones {
 		entry := *stored
 		entry.Records, entry.Nameservers = nil, nil
 		listed = append(listed, entry)
 	}
+
+	// The API orders zones by name with hyphens and dots left out.
 	plain := strings.NewReplacer("-", "", ".", "")
 	slices.SortFunc(listed, func(a, b zone) int {
 		return cmp.Or(cmp.Compare(plain.Replace(a.Name), plain.Replace(b.Name)), cmp.Compare(a.Name, b.Name))
 	})
 
+	// The API gives 50 zones a page when none is asked for, and 100 at most.
 	perPage := min(positive(r.URL.Query().Get("per_page"), 50), 100)
 	page := positive(r.URL.Query().Get("page"), 1)
 	// The page is capped first, so a huge number cannot overflow.
@@ -33,9 +33,6 @@ func (s *Server) listZones(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readZone(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	found := s.zone(r.PathValue("zone"))
 	if found == nil {
 		unknownID(w)
@@ -46,6 +43,7 @@ func (s *Server) readZone(w http.ResponseWriter, r *http.Request) {
 }
 
 // positive returns the number in text when it is above 0, else fallback.
+// Falling back for a text that is no such number is the fake's own rule.
 func positive(text string, fallback int) int {
 	number, err := strconv.Atoi(text)
 	if err != nil || number < 1 {

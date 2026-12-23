@@ -51,14 +51,26 @@ func recordPath(zoneID, recordID string) string {
 	return recordsPath(zoneID) + "/" + recordID
 }
 
-// call sends one request with key, if any, and returns the response and its body.
+// call sends one request with key as a Bearer key, if any, and returns the response and its body.
 func call(t *testing.T, fake *fakesuperspace.Server, method, path, key, body string) (*http.Response, string) {
+	t.Helper()
+
+	authorization := ""
+	if key != "" {
+		authorization = "Bearer " + key
+	}
+
+	return callAs(t, fake, method, path, authorization, body)
+}
+
+// callAs sends one request with authorization as its Authorization header, if any.
+func callAs(t *testing.T, fake *fakesuperspace.Server, method, path, authorization, body string) (*http.Response, string) {
 	t.Helper()
 
 	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
-	if key != "" {
-		request.Header.Set("Authorization", "Bearer "+key)
+	if authorization != "" {
+		request.Header.Set("Authorization", authorization)
 	}
 
 	response, err := fake.Client().Do(request)
@@ -81,6 +93,19 @@ func send(t *testing.T, fake *fakesuperspace.Server, method, path string, record
 	response, answer := call(t, fake, method, path, fakesuperspace.APIKey, string(body))
 
 	return response.StatusCode, decode(t, answer)
+}
+
+// create creates record with the fake's key, requires a 200 and returns the record as answered.
+func create(t *testing.T, fake *fakesuperspace.Server, zoneID string, record map[string]any) map[string]any {
+	t.Helper()
+
+	status, answer := send(t, fake, http.MethodPost, recordsPath(zoneID), record)
+	require.Equal(t, http.StatusOK, status, answer)
+
+	created, ok := answer["dns_record"].(map[string]any)
+	require.True(t, ok)
+
+	return created
 }
 
 // read gets path with the fake's key and requires a 200.
@@ -159,10 +184,12 @@ func assertChange(t *testing.T, fake *fakesuperspace.Server, zoneID string, crea
 	actual := readRecord(t, fake, zoneID, created)
 	if change.Status != http.StatusAccepted {
 		assert.Equal(t, anySlice(change.Errors), answer["errors"])
+		assert.NotContains(t, answer, "code")
 		assert.Equal(t, created, actual)
 
 		return
 	}
+	assert.Nil(t, answer)
 	assertHolds(t, change.Stored, actual)
 }
 

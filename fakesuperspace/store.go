@@ -1,8 +1,8 @@
 package fakesuperspace
 
 import (
-	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"reflect"
@@ -14,37 +14,23 @@ import (
 	"github.com/alserda-nl/go-superspace/models"
 )
 
-// zone is a stored zone.
+// zone is a zone as the API's JSON shows it.
 type zone struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	DNSSEC bool   `json:"dnssec"`
+	models.Zone
+
 	// The list sets Nameservers and Records to nil, which leaves them out of its JSON.
 	Nameservers []string        `json:"nameservers,omitzero"`
-	Account     models.Account  `json:"account"`
 	Records     []*storedRecord `json:"records,omitzero"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
-// storedRecord is a stored record.
+// storedRecord is a record as the API's JSON shows it, and whether a redirect locks it.
 type storedRecord struct {
-	ID   string            `json:"id"`
-	Type models.RecordType `json:"record_type"`
+	models.Record
+
 	// Name and Comment can be null, which models.Record cannot hold.
-	Name      *string         `json:"name"`
-	Value     string          `json:"value"`
-	TTL       int             `json:"ttl"`
-	Priority  *int            `json:"priority"`
-	Weight    *int            `json:"weight"`
-	Port      *int            `json:"port"`
-	Flags     *int            `json:"flags"`
-	Tag       *string         `json:"record_tag"`
-	Comment   *string         `json:"comment"`
-	Site      json.RawMessage `json:"site"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
-	locked    bool
+	Name    *string `json:"name"`
+	Comment *string `json:"comment"`
+	locked  bool
 }
 
 // newID returns the next ID, which starts with kind; the caller holds the lock.
@@ -84,7 +70,8 @@ func (s *Server) record(zoneID, recordID string) (*zone, *storedRecord) {
 }
 
 // aliasClash reports whether added would put a CNAME and another type on one name.
-// The fake refuses this for every type.
+// The API refuses a CNAME beside an A or a TXT. Refusing it beside every other type, and
+// comparing the names exactly as stored, are the fake's own rules.
 func (z *zone) aliasClash(added *storedRecord) bool {
 	return added.Name != nil && slices.ContainsFunc(z.Records, func(other *storedRecord) bool {
 		return other.Name != nil && *other.Name == *added.Name &&
@@ -94,23 +81,29 @@ func (z *zone) aliasClash(added *storedRecord) bool {
 
 // newRecord returns the record a create makes in z, or the texts and code of its refusal.
 // The fake puts the record type's text first, then the TTL's, the value's and any other.
-func newRecord(z *zone, fields map[string]any) (*storedRecord, []string, string) {
-	added := &storedRecord{
-		TTL:  14400,
-		Name: storedName(z.Name, fields["name"]),
+func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
+	added := &storedRecord{Name: storedName(z.Name, sent["name"])}
+	added.TTL = 14400
+
+	// A create checks every field its type needs, so one that is not sent counts as sent empty.
+	fields := maps.Clone(sent)
+	for _, field := range []string{"value", "priority", "weight", "port", "flags", "record_tag"} {
+		if _, present := fields[field]; !present {
+			fields[field] = nil
+		}
 	}
 
 	problems, code := added.setType(fields["record_type"])
-	problems = append(problems, added.apply(fields, func(string) bool {
-		return true
-	})...)
+	problems = append(problems, added.apply(fields)...)
 
 	tooLong := func(label string) bool {
 		return len(label) > 63
 	}
+	// Some of the API's texts end in a carriage return.
 	if added.Name != nil && slices.ContainsFunc(strings.Split(*added.Name, "."), tooLong) {
 		problems = append(problems, "The domain name is not valid\r")
 	}
+	// A type that cannot be created is refused for its type alone, whatever its name holds: the fake's own rule.
 	if added.Type.Creatable() && z.aliasClash(added) {
 		problems = append(problems, "The record with the same name already exists.\r")
 	}
@@ -153,20 +146,21 @@ func (r *storedRecord) setType(sent any) ([]string, string) {
 	switch {
 	case r.Type.Creatable():
 		return nil, ""
+	// The API lets no client create these four types, nor 16, which has no name in models.
 	case slices.Contains([]models.RecordType{models.TypeRedirect, models.TypePullZone, models.TypePTR, models.TypeScript, 16}, r.Type):
 		return []string{"This record type cannot be created here. Contact support if you need it."}, "record_type_not_allowed"
+	// The API calls Flatten unknown; answering so for every other number is the fake's own rule.
 	default:
 		return []string{"Unknown record type\r"}, ""
 	}
 }
 
 // change applies the fields sent to r, or returns what refuses them and leaves r as it was.
+// A name or a type in fields is ignored. Checking only the fields sent, and accepting a change
+// without any field, are the fake's own rules.
 func (r *storedRecord) change(fields map[string]any) []string {
 	draft := *r
-	problems := draft.apply(fields, func(field string) bool {
-		_, sent := fields[field]
-		return sent
-	})
+	problems := draft.apply(fields)
 
 	if len(problems) == 0 && !reflect.DeepEqual(*r, draft) {
 		draft.UpdatedAt = time.Now().UTC()
@@ -176,22 +170,27 @@ func (r *storedRecord) change(fields map[string]any) []string {
 	return problems
 }
 
-// apply sets on r what fields holds and returns what is wrong with the fields that checks names.
-func (r *storedRecord) apply(fields map[string]any, checks func(string) bool) []string {
-	if comment, ok := fields["comment"].(string); ok {
-		r.Comment = &comment
+// apply sets on r the fields that are sent, and returns what is wrong with them.
+func (r *storedRecord) apply(fields map[string]any) []string {
+	if sent, present := fields["comment"]; present {
+		r.Comment = nil
+		if comment, ok := sent.(string); ok {
+			r.Comment = &comment
+		}
 	}
 
 	problems := r.setTTL(fields["ttl"])
 	r.setOptional(fields)
 
+	_, value := fields["value"]
 	_, priority := fields["priority"]
 	service := r.Type == models.TypeSVCB || r.Type == models.TypeHTTPS
-	if checks("value") || (priority && service) {
+	// A priority sent alone changes the number in front of an SVCB or HTTPS value.
+	if value || (priority && service) {
 		problems = append(problems, r.setValue(fields)...)
 	}
 
-	return append(problems, r.missing(checks)...)
+	return append(problems, r.checkRequired(fields)...)
 }
 
 // setTTL takes the TTL when one is sent; the text for one that is not a number is the fake's own.
@@ -215,16 +214,13 @@ func (r *storedRecord) setTTL(sent any) []string {
 	return nil
 }
 
-// setOptional takes the fields that only some types have; what has the wrong form becomes null.
+// setOptional takes the fields that only some types have.
+// Storing null for one sent in another form, such as a number as text, is the fake's own rule.
 func (r *storedRecord) setOptional(fields map[string]any) {
-	for name, field := range map[string]**int{"priority": &r.Priority, "weight": &r.Weight, "port": &r.Port, "flags": &r.Flags} {
-		if sent, present := fields[name]; present {
-			*field = nil
-			if number, ok := integer(sent); ok {
-				*field = &number
-			}
-		}
-	}
+	r.Priority = optional(fields, "priority", r.Priority)
+	r.Weight = optional(fields, "weight", r.Weight)
+	r.Port = optional(fields, "port", r.Port)
+	r.Flags = optional(fields, "flags", r.Flags)
 
 	if sent, present := fields["record_tag"]; present {
 		r.Tag = nil
@@ -232,6 +228,21 @@ func (r *storedRecord) setOptional(fields map[string]any) {
 			r.Tag = &tag
 		}
 	}
+}
+
+// optional returns the whole number sent under name, nil for anything else sent, and stored when nothing is.
+func optional(fields map[string]any, name string, stored *int) *int {
+	sent, present := fields[name]
+	if !present {
+		return stored
+	}
+
+	number, ok := integer(sent)
+	if !ok {
+		return nil
+	}
+
+	return &number
 }
 
 // setValue tidies and checks the value sent, or the stored one when none is.
@@ -248,8 +259,14 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 		return []string{"Value can't be blank"}
 	}
 
-	_, priority := fields["priority"]
-	tidied, problem := r.tidyValue(value, priority)
+	if r.Type == models.TypeSVCB || r.Type == models.TypeHTTPS {
+		_, sentPriority := fields["priority"]
+		r.Value, r.Priority = tidyService(value, r.Priority, sentPriority)
+
+		return nil
+	}
+
+	tidied, problem := tidyValue(r.Type, value)
 	if problem != "" {
 		return []string{problem}
 	}
@@ -260,30 +277,34 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 }
 
 // tidyValue returns a value that is not blank as the API stores it, or why it refuses it.
-func (r *storedRecord) tidyValue(value string, sentPriority bool) (string, string) {
-	switch r.Type {
+func tidyValue(recordType models.RecordType, value string) (string, string) {
+	switch recordType {
 	case models.TypeA:
 		if address, err := netip.ParseAddr(value); err != nil || !address.Is4() {
 			return "", "Value is not a valid ip address"
 		}
 	case models.TypeAAAA:
-		if address, err := netip.ParseAddr(value); err != nil || !address.Is6() {
+		if address, err := netip.ParseAddr(value); err != nil || !address.Is6() || address.Zone() != "" {
 			return "", "Value is not a valid ipv6 address"
 		}
-	case models.TypeCNAME, models.TypeNS:
-		return tidyHost(value, false)
 	case models.TypeMX, models.TypeSRV:
-		return tidyHost(value, true)
+		// "." alone stands for no host.
+		if value == "." {
+			return value, ""
+		}
+
+		return tidyHost(value)
+	case models.TypeCNAME, models.TypeNS:
+		return tidyHost(value)
 	case models.TypeTLSA:
 		return strings.ToLower(strings.Join(strings.Fields(value), " ")), ""
-	case models.TypeSVCB, models.TypeHTTPS:
-		return r.tidyService(value, sentPriority), ""
 	}
 
 	return value, ""
 }
 
 // tidyText drops the white space at the ends of a TXT value and the quotes around it.
+// Dropping the white space first, and one pair of quotes only, is the fake's own rule.
 func tidyText(value string) string {
 	value = strings.Trim(value, " \t\r\n")
 	if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
@@ -293,13 +314,9 @@ func tidyText(value string) string {
 	return value
 }
 
-// tidyHost drops one final dot and refuses a name of one label; "." alone passes where root says so.
-// For CNAME and NS, which no case covers, the fake treats "." as a name of one label.
-func tidyHost(value string, root bool) (string, string) {
-	if value == "." && root {
-		return value, ""
-	}
-
+// tidyHost drops one final dot and refuses a name of one label.
+// Refusing "." so for a CNAME or an NS is the fake's own rule.
+func tidyHost(value string) (string, string) {
 	host := value
 	if value != "." {
 		host = strings.TrimSuffix(value, ".")
@@ -311,58 +328,59 @@ func tidyHost(value string, root bool) (string, string) {
 	return host, ""
 }
 
-// tidyService keeps the number in front of an SVCB or HTTPS value and the priority the same.
-// A priority that is sent replaces the number in front.
-func (r *storedRecord) tidyService(value string, sentPriority bool) string {
+// tidyService returns an SVCB or HTTPS value with its number in front, and that number as the priority.
+// A priority goes in front of a value sent without a number, and replaces the number when it is sent alone.
+// With a number and a priority both sent, the fake lets the priority win: that is its own rule.
+func tidyService(value string, priority *int, sentPriority bool) (string, *int) {
 	first, rest, _ := strings.Cut(value, " ")
 	number, err := strconv.Atoi(first)
 	inFront := err == nil
 
-	if r.Priority != nil && (sentPriority || !inFront) {
-		if inFront {
-			value = rest
-		}
-
-		return fmt.Sprintf("%d %s", *r.Priority, value)
+	switch {
+	case priority != nil && inFront && sentPriority:
+		return fmt.Sprintf("%d %s", *priority, rest), priority
+	case priority != nil && !inFront:
+		return fmt.Sprintf("%d %s", *priority, value), priority
+	case inFront:
+		return value, &number
+	default:
+		return value, priority
 	}
-	if inFront {
-		r.Priority = &number
-	}
-
-	return value
 }
 
-// missing returns what is wrong with the fields the type requires, among those that checks names.
-func (r *storedRecord) missing(checks func(string) bool) []string {
+// checkRequired returns what is wrong with the fields r's type needs, among those that are sent.
+func (r *storedRecord) checkRequired(fields map[string]any) []string {
 	var problems []string
-	refuse := func(field string, refused bool, text string) {
-		if checks(field) && refused {
+	add := func(field string, wrong bool, text string) {
+		if _, sent := fields[field]; sent && wrong {
 			problems = append(problems, text)
 		}
 	}
 
 	switch r.Type {
 	case models.TypeMX:
-		refuse("priority", r.Priority == nil, "Priority is not a number")
+		add("priority", r.Priority == nil, "Priority is not a number")
 	case models.TypeSRV:
-		refuse("priority", r.Priority == nil, "Priority is not a number")
-		refuse("weight", r.Weight == nil, "Weight is not a number")
-		refuse("weight", r.Weight != nil && *r.Weight > 100, "Weight must be less than 101")
-		refuse("port", r.Port == nil, "Port is not a number")
+		add("priority", r.Priority == nil, "Priority is not a number")
+		add("weight", r.Weight == nil, "Weight is not a number")
+		add("weight", r.Weight != nil && *r.Weight > 100, "Weight must be less than 101")
+		add("port", r.Port == nil, "Port is not a number")
 	case models.TypeCAA:
-		refuse("flags", r.Flags == nil, "Flags is not a number")
-		refuse("record_tag", r.Tag == nil || *r.Tag == "", "Record tag can't be blank")
+		add("flags", r.Flags == nil, "Flags is not a number")
+		add("record_tag", r.Tag == nil || strings.TrimSpace(*r.Tag) == "", "Record tag can't be blank")
 	}
 
 	return problems
 }
 
-// integer returns a decoded JSON value that is a whole number.
+// integer returns a decoded JSON value that is a whole number, held within what a float keeps exact.
 func integer(sent any) (int, bool) {
 	number, ok := sent.(float64)
 	if !ok || number != math.Trunc(number) {
 		return 0, false
 	}
 
-	return int(number), true
+	const exact = 1 << 53
+
+	return int(max(-exact, min(exact, number))), true
 }

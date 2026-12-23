@@ -2,11 +2,13 @@ package fakesuperspace
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"time"
 )
 
+// newRoutes returns the routes; serve holds the lock while one of them runs.
 func (s *Server) newRoutes() *http.ServeMux {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/", unknownPath)
@@ -21,9 +23,6 @@ func (s *Server) newRoutes() *http.ServeMux {
 }
 
 func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	owner := s.zone(r.PathValue("zone"))
 	if owner == nil {
 		unknownID(w)
@@ -50,9 +49,6 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readRecord(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	_, found := s.record(r.PathValue("zone"), r.PathValue("record"))
 	if found == nil {
 		unknownID(w)
@@ -63,9 +59,6 @@ func (s *Server) readRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changeRecord(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	_, found := s.record(r.PathValue("zone"), r.PathValue("record"))
 	if found == nil {
 		unknownID(w)
@@ -92,9 +85,6 @@ func (s *Server) changeRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	owner, found := s.record(r.PathValue("zone"), r.PathValue("record"))
 	if found == nil {
 		unknownID(w)
@@ -113,14 +103,19 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// dnsRecord returns the fields inside the dns_record wrapper of the body.
+// dnsRecord returns the fields inside the wrapper of the body, a JSON object under "dns_record".
 func dnsRecord(r *http.Request) (map[string]any, bool) {
-	var body struct {
-		Record map[string]any `json:"dns_record"`
-	}
-	err := json.NewDecoder(r.Body).Decode(&body)
+	var (
+		body   map[string]json.RawMessage
+		fields map[string]any
+	)
 
-	return body.Record, err == nil && body.Record != nil
+	sent, err := io.ReadAll(r.Body)
+	if err != nil || json.Unmarshal(sent, &body) != nil || json.Unmarshal(body["dns_record"], &fields) != nil {
+		return nil, false
+	}
+
+	return fields, fields != nil
 }
 
 // refuseLocked uses the code as Superspace's API documentation describes it; the text is the fake's own.
@@ -137,6 +132,7 @@ func refuse(w http.ResponseWriter, code string, problems ...string) {
 	writeJSON(w, http.StatusUnprocessableEntity, body)
 }
 
+// unknownPath answers every request as the API answers one that accepts JSON.
 func unknownPath(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]any{"status": http.StatusNotFound, "error": "Not Found"})
 }

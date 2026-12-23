@@ -2,7 +2,6 @@ package fakesuperspace_test
 
 import (
 	"fmt"
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,8 +63,23 @@ func TestFake_ListsZonesInPagesOfAHundred(t *testing.T) {
 			expected: 100,
 		},
 		{
+			name:     "a small page",
+			query:    "?per_page=2",
+			expected: 2,
+		},
+		{
 			name:     "no page size",
 			query:    "",
+			expected: 50,
+		},
+		{
+			name:     "a page size that is no number",
+			query:    "?per_page=x",
+			expected: 50,
+		},
+		{
+			name:     "page zero",
+			query:    "?page=0",
 			expected: 50,
 		},
 	}
@@ -101,22 +115,31 @@ func TestFake_OrdersZonesWithoutTheirHyphensAndDots(t *testing.T) {
 	for _, zone := range zones {
 		fields, ok := zone.(map[string]any)
 		require.True(t, ok)
-		assert.NotContains(t, fields, "records")
-		assert.NotContains(t, fields, "nameservers")
 		actual = append(actual, fields["name"])
 	}
 	assert.Equal(t, []any{"a-b.example.com", "ab.example.com", "a-c.example.com", "a.d.example.com"}, actual)
+}
+
+func TestFake_AListedZoneHasNoRecordsOrNameservers(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	seedAddress(fake, zone.ID)
+
+	zones := listZones(t, fake, "")
+
+	require.Len(t, zones, 1)
+	assert.NotContains(t, zones[0], "records")
+	assert.NotContains(t, zones[0], "nameservers")
+	assertHolds(t, map[string]any{"id": zone.ID, "name": "example.com"}, zones[0])
 }
 
 func TestFake_AZoneReadHoldsItsRecordsAndNameservers(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	seeded := fake.SeedZone("example.com")
 	empty := readZoneRecords(t, fake, seeded.ID)
-	before := read(t, fake, zonePath(seeded.ID))["dns_zone"]
 
-	status, _ := send(t, fake, http.MethodPost, recordsPath(seeded.ID), map[string]any{"name": "www", "value": "192.0.2.1"})
+	create(t, fake, seeded.ID, map[string]any{"name": "www", "value": "192.0.2.1"})
 
-	require.Equal(t, http.StatusOK, status)
 	actual := read(t, fake, zonePath(seeded.ID))["dns_zone"]
 	assert.Empty(t, empty)
 	assert.Len(t, readZoneRecords(t, fake, seeded.ID), 1)
@@ -129,6 +152,26 @@ func TestFake_AZoneReadHoldsItsRecordsAndNameservers(t *testing.T) {
 			Name: "Example",
 		},
 	}, actual)
+}
+
+func TestFake_ACreateLeavesTheZonesUpdatedAtAlone(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	before := read(t, fake, zonePath(zone.ID))["dns_zone"]
+
+	create(t, fake, zone.ID, map[string]any{"name": "www", "value": "192.0.2.1"})
+
+	actual := read(t, fake, zonePath(zone.ID))["dns_zone"]
 	assert.Equal(t, before.(map[string]any)["updated_at"], actual.(map[string]any)["updated_at"])
-	assert.Regexp(t, `^[0-9a-f]{8}-0000-4000-8000-[0-9a-f]{12}$`, seeded.ID)
+}
+
+func TestFake_GivesIDsOfAMadeUpForm(t *testing.T) {
+	fake := fakesuperspace.New(t)
+
+	zone := fake.SeedZone("example.com")
+	record := seedAddress(fake, zone.ID)
+
+	assert.Regexp(t, `^0b000000-0000-4000-8000-[0-9a-f]{12}$`, zone.ID)
+	assert.Regexp(t, `^0c000000-0000-4000-8000-[0-9a-f]{12}$`, record.ID)
+	assert.NotEqual(t, record.ID, seedAddress(fake, zone.ID).ID)
 }
