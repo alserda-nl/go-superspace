@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// loggingTransport logs one line per attempt, and never the query, a header or a body: a header
-// holds the API key.
+// loggingTransport logs one line per attempt: the path without its query, and never a header or a
+// body, as a header holds the API key. An error's text is as the transport under it gave it.
 type loggingTransport struct {
 	// next sends the request on.
 	next http.RoundTripper

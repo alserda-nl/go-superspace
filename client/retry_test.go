@@ -705,18 +705,40 @@ func TestCall_ACreateAnsweredARedirectThatCannotBeReadSaysTheRecordMayBeStored(t
 }
 
 func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		defer cancel()
-		next := &recordingTransport{responses: []*http.Response{refusal()}}
-		client := newStubbedClient(t, next)
+	cases := []struct {
+		name      string
+		responses []*http.Response
+	}{
+		{
+			name:      "a 429 to the create",
+			responses: []*http.Response{refusal()},
+		},
+		{
+			name: "a 429 to the create that a 307 sent on, which leaves the 307 behind",
+			responses: []*http.Response{
+				stubResponse(http.StatusTemporaryRedirect, http.Header{"Location": {"/api/v2/dns_zones/z/records"}}, ""),
+				refusal(),
+			},
+		},
+	}
 
-		_, err := client.Records.Create(ctx, "z", models.RecordCreate{})
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				defer cancel()
+				next := &recordingTransport{responses: testCase.responses}
+				client := newStubbedClient(t, next)
 
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.NotContains(t, err.Error(), maybeStored, "a 429 refuses the create")
-		assert.Len(t, next.requests, 1)
-	})
+				_, err := client.Records.Create(ctx, "z", models.RecordCreate{})
+
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorContains(t, err, "after a 429")
+				assert.NotContains(t, err.Error(), maybeStored, "a 429 refuses the create")
+				assert.Len(t, next.requests, len(testCase.responses))
+			})
+		})
+	}
 }
 
 func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {
