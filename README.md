@@ -83,14 +83,14 @@ Once these waits add up to 11 minutes, with nothing but 429s between them, the c
 
 An answer of 500, 502, 503 or 504 is tried again at most 3 times, after 200 milliseconds doubled up to 5 seconds, plus or minus 20 percent, or after a `Retry-After` of up to a minute, with up to 20 percent on top; one that asks for more returns the answer at once. `WithMaxRetries(0)` turns off every retry, the one after a 429 included.
 
-- A POST is not tried again after one of these, as the API may have stored the record: read the zone before creating it again. The error says so, also after no answer, a redirect, or a success the client cannot read.
+- A POST is not tried again after one of these, as the API may have stored the record: read the zone before creating it again. The error of a create says so whenever that can be: after a 5xx other than 501, no answer, a redirect, or a success the client cannot read.
 - A change or a delete that fails with a 5xx or without an answer may have gone through. When a delete did and is tried again, it can end in `client.ErrNotFound`.
 - The client does not try a connection error again. Go's own transport can resend a read when a kept connection has closed.
 - One attempt may take a minute, from sending it to the end of its answer.
 
 The logger gets one line per attempt with the call's number, the method, the path, the attempt's number, the duration and the status. A wait before another attempt logs one line at warn level, after a 429 with how much of the time is used and left. So does a give-up, when the API asks for a longer wait than the client makes or the time for 429s is used up, and an answer whose body is cut off after a minute. A line never holds a header or a body. An attempt that got no answer, a 429 or a 5xx other than 501 logs at warn level, every other one at debug level.
 
-`WithHTTPClient` sends through a copy of your `http.Client`, with its transport as you set it up. A `Timeout` on that client also cuts a wait after a 429. Its `CheckRedirect` is asked after the client's own two checks and then decides alone, without Go's stop after 10 redirects. Without the option the client sends through a copy of Go's default transport that checks an HTTP/2 connection with a ping after 15 seconds of silence.
+`WithHTTPClient` sends through a copy of your `http.Client`, with its transport as you set it up. A `Timeout` on that client also cuts a wait after a 429. Its `CheckRedirect` is asked after the client's own two checks and then decides alone, without Go's stop after 10 redirects. Without a transport of your own the client sends through a copy of Go's default transport that checks an HTTP/2 connection with a ping after 15 seconds of silence.
 
 ## Errors
 

@@ -61,7 +61,7 @@ func (e *APIError) Unwrap() error {
 func (e *APIError) Error() string {
 	status := http.StatusText(e.StatusCode)
 
-	text := fmt.Sprintf("superspace: %s %s: %d %s", e.Method, e.Path, e.StatusCode, status)
+	text := strings.TrimSpace(fmt.Sprintf("superspace: %s %s: %d %s", e.Method, e.Path, e.StatusCode, status))
 	// A part that only repeats the status adds nothing.
 	parts := 0
 	for _, part := range []string{strings.Join(e.Messages, "; "), shorten(e.Text)} {
@@ -73,7 +73,7 @@ func (e *APIError) Error() string {
 	// The API's two 404s say no more than their status, so the text says which one this is.
 	switch {
 	case e.Is(ErrNotFound):
-		text += ": the API does not know an ID in this path"
+		text += ": the API does not know an ID in this path, or the endpoint is wrong"
 	case e.StatusCode == http.StatusNotFound && parts == 0 && len(e.Messages) > 0:
 		text = fmt.Sprintf("%s: the API does not know this path; check the endpoint, %s by default", text, defaultEndpoint)
 	}
@@ -89,8 +89,9 @@ func (e *APIError) Error() string {
 	if e.note != "" {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
-	// A 4xx refuses a create, and so does a 5xx that another attempt does not change.
-	if e.Method == http.MethodPost && (serverError(e.StatusCode) || e.StatusCode < http.StatusBadRequest) {
+	// A 4xx and a 501 refuse a create; any other status leaves open whether the API stored it.
+	refused := (e.StatusCode >= http.StatusBadRequest && e.StatusCode < http.StatusInternalServerError) || e.StatusCode == http.StatusNotImplemented
+	if e.Method == http.MethodPost && !refused {
 		text = fmt.Sprintf("%s; %s", text, maybeStored)
 	}
 
@@ -156,17 +157,18 @@ func shorten(text string) string {
 	return fmt.Sprintf("%s...", string(runes[:textShown]))
 }
 
-// withoutURL drops the address of every *url.Error in err, as an address can carry a secret in its
-// query.
+// withoutURL returns err without the *url.Error layers on top of it, which repeat the method and
+// the address that a call's error names already. What err wraps under them stays as it is.
 func withoutURL(err error) error {
-	var urlErr *url.Error
-	for errors.As(err, &urlErr) {
+	for {
+		urlErr, ok := err.(*url.Error)
+		if !ok {
+			return err
+		}
 		if urlErr.Err == nil {
 			return fmt.Errorf("%s failed", urlErr.Op)
 		}
 
 		err = urlErr.Err
 	}
-
-	return err
 }

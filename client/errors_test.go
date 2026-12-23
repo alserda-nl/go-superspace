@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -82,7 +83,7 @@ func TestAPIError(t *testing.T) {
 			status:      http.StatusNotFound,
 			contentType: "text/html",
 			notFound:    true,
-			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know an ID in this path",
+			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong",
 		},
 		{
 			name:        "an unknown ID with white space",
@@ -218,6 +219,11 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 			expected: "superspace: POST /api/dns_zones/z/records: 501 Not Implemented",
 		},
 		{
+			name:     "a 520, which a proxy can give for a server that did not answer it",
+			status:   520,
+			expected: "superspace: POST /api/dns_zones/z/records: 520; the API may have stored the record, so read the zone before creating it again",
+		},
+		{
 			name:     "a 502",
 			status:   http.StatusBadGateway,
 			expected: "superspace: POST /api/dns_zones/z/records: 502 Bad Gateway; the API may have stored the record, so read the zone before creating it again",
@@ -266,7 +272,7 @@ func TestAPIError_PutsItsPartsInOneOrder(t *testing.T) {
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
-func TestWithoutURL_DropsTheAddressOfEveryLayer(t *testing.T) {
+func TestWithoutURL_DropsTheLayersOnTop(t *testing.T) {
 	cases := []struct {
 		name     string
 		err      error
@@ -297,6 +303,15 @@ func TestWithoutURL_DropsTheAddressOfEveryLayer(t *testing.T) {
 			name:     "an error without an address",
 			err:      io.ErrUnexpectedEOF,
 			expected: "unexpected EOF",
+		},
+		{
+			name: "a layer inside what the error wraps, such as a caller's own cause",
+			err: fmt.Errorf("context canceled: %w", &url.Error{
+				Op:  "Get",
+				URL: "https://other.example.com/",
+				Err: io.EOF,
+			}),
+			expected: `context canceled: Get "https://other.example.com/": EOF`,
 		},
 	}
 

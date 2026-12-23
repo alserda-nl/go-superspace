@@ -720,7 +720,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 				_, err := client.Zones.List(t.Context())
 				return err
 			},
-			expected: `superspace: GET /api/dns_zones: the dns_zones of the 200 answer (application/json) holds no id: [{"id":"a"},{"name":"example.com"}]`,
+			expected: `superspace: GET /api/dns_zones: entry 2 of the dns_zones of the 200 answer (application/json) holds no id: {"name":"example.com"}`,
 		},
 		{
 			name:   "the list of zones without its member",
@@ -1376,7 +1376,7 @@ func TestCall_ShowsAnIDEscapedInAnError(t *testing.T) {
 
 	err := client.Records.Delete(t.Context(), "a/b", "r")
 
-	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/a%2Fb/records/r: 404 Not Found: the API does not know an ID in this path")
+	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/a%2Fb/records/r: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong")
 }
 
 func TestCall_KeepsTheEndpointsPathAsItWasGiven(t *testing.T) {

@@ -89,8 +89,8 @@ func WithHTTPClient(httpClient *http.Client) Option {
 }
 
 // WithLogger turns logging on: a line per attempt, at Debug, or at Warn when it got no answer, a
-// 429 or a 5xx other than 501, and a line at Warn per wait before another attempt and when the
-// client gives up on a wait. Never a header or a body.
+// 429 or a 5xx other than 501, and a line at Warn per wait before another attempt, per give-up on
+// a wait and per answer cut off. Never a header or a body.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }

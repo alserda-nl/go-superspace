@@ -26,8 +26,8 @@ func (a *RecordsArea) Get(ctx context.Context, zoneID, recordID string) (*models
 }
 
 // Create adds a record, also when the zone holds an equal one, and returns it as the API stored
-// it. After a 5xx, no answer or an answer it cannot read, the API may have stored it: read the
-// zone before creating it again. Package normalize gives the form of a name and a value to send.
+// it. An error that ends with the advice to read the zone means the API may have stored the
+// record. Package normalize gives the form of a name and a value to send.
 func (a *RecordsArea) Create(ctx context.Context, zoneID string, record models.RecordCreate) (*models.Record, error) {
 	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, recordBody{Record: record}, recordKey, "id")
 }

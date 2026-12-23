@@ -564,7 +564,7 @@ func TestRetryTransport_ClosesTheBodyOfARequestItNeverSends(t *testing.T) {
 	assert.True(t, body.closed.Load())
 }
 
-func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
+func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 	cases := []struct {
 		name     string
 		method   string
@@ -575,17 +575,13 @@ func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testin
 			name:     "a POST whose answer did not come",
 			method:   http.MethodPost,
 			failure:  io.ErrUnexpectedEOF,
-			expected: "unexpected EOF; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored the record, so read the zone before creating it again",
 		},
 		{
-			name:   "a POST that reached no server",
-			method: http.MethodPost,
-			failure: &net.OpError{
-				Op:  "dial",
-				Net: "tcp",
-				Err: errors.New("connection refused"),
-			},
-			expected: "dial tcp: connection refused",
+			name:     "a POST that reached no server",
+			method:   http.MethodPost,
+			failure:  refusedDial(),
+			expected: "superspace: POST /api/dns_zones/z/records: dial tcp: connection refused",
 		},
 		{
 			name:   "a POST whose connection broke while it waited for the answer",
@@ -595,7 +591,7 @@ func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testin
 				Net: "tcp",
 				Err: errors.New("connection reset by peer"),
 			},
-			expected: "read tcp: connection reset by peer; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: read tcp: connection reset by peer; the API may have stored the record, so read the zone before creating it again",
 		},
 		{
 			name:   "a POST that reached no proxy",
@@ -605,34 +601,122 @@ func TestRetryTransport_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testin
 				Net: "tcp",
 				Err: errors.New("connection refused"),
 			},
-			expected: "proxyconnect tcp: connection refused",
+			expected: "superspace: POST /api/dns_zones/z/records: proxyconnect tcp: connection refused",
 		},
 		{
 			name:     "a POST to a server whose certificate is not trusted",
 			method:   http.MethodPost,
 			failure:  &tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")},
-			expected: "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+			expected: "superspace: POST /api/dns_zones/z/records: tls: failed to verify certificate: x509: certificate signed by unknown authority",
 		},
 		{
 			name:     "a DELETE whose answer did not come",
 			method:   http.MethodDelete,
 			failure:  io.ErrUnexpectedEOF,
-			expected: "unexpected EOF",
+			expected: "superspace: DELETE /api/dns_zones/z/records: unexpected EOF",
 		},
 	}
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			next := roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, testCase.failure })
-			request, err := http.NewRequestWithContext(t.Context(), testCase.method, "https://control.superspace.nl/api/dns_zones/z/records", nil)
-			require.NoError(t, err)
+			client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, testCase.failure }))
 
-			_, err = newRetries(next, 3).RoundTrip(request)
+			err := client.callWithoutResult(t.Context(), testCase.method, []string{"dns_zones", "z", "records"}, nil)
 
 			require.ErrorIs(t, err, testCase.failure)
 			assert.EqualError(t, err, testCase.expected)
 		})
 	}
+}
+
+// refusedDial is the error of a connection that could not be made.
+func refusedDial() error {
+	return &net.OpError{
+		Op:  "dial",
+		Net: "tcp",
+		Err: errors.New("connection refused"),
+	}
+}
+
+func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
+	// A caller's cause can hold a network error of another call, which says nothing of this one.
+	causes := []struct {
+		name  string
+		cause error
+	}{
+		{
+			name:  "a cause that holds another call's failed dial",
+			cause: fmt.Errorf("superspace: GET /api/dns_zones/a: %w", refusedDial()),
+		},
+		{
+			name: "a cause with an address of its own",
+			cause: &url.Error{
+				Op:  "Get",
+				URL: "https://other.example.com/",
+				Err: io.EOF,
+			},
+		},
+	}
+	// Go fails a request whose context ended with the context's error over HTTP/2, and with the
+	// cause over HTTP/1.
+	failures := []struct {
+		name    string
+		failure func(ctx context.Context) error
+	}{
+		{
+			name:    "as over HTTP/2",
+			failure: func(ctx context.Context) error { return ctx.Err() },
+		},
+		{
+			name:    "as over HTTP/1",
+			failure: context.Cause,
+		},
+	}
+
+	for _, testCase := range causes {
+		for _, how := range failures {
+			t.Run(testCase.name+", "+how.name, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					cancel(testCase.cause)
+
+					return nil, how.failure(req.Context())
+				}))
+
+				_, err := client.Records.Create(ctx, "z", models.RecordCreate{})
+
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, testCase.cause)
+				assert.True(t, strings.HasSuffix(err.Error(), "; "+maybeStored), "the error should end with the advice: %s", err)
+			})
+		}
+	}
+}
+
+func TestCall_ACreateAnsweredARedirectThatCannotBeReadSaysTheRecordMayBeStored(t *testing.T) {
+	client := newStubbedClient(t, &recordingTransport{responses: []*http.Response{
+		stubResponse(http.StatusFound, http.Header{"Location": {"http://[bad"}}, ""),
+	}})
+
+	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
+
+	require.ErrorContains(t, err, "failed to parse Location header")
+	assert.True(t, strings.HasSuffix(err.Error(), "; "+maybeStored), "the error should end with the advice: %s", err)
+}
+
+func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		next := &recordingTransport{responses: []*http.Response{refusal()}}
+		client := newStubbedClient(t, next)
+
+		_, err := client.Records.Create(ctx, "z", models.RecordCreate{})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NotContains(t, err.Error(), maybeStored, "a 429 refuses the create")
+		assert.Len(t, next.requests, 1)
+	})
 }
 
 func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {

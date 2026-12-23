@@ -143,17 +143,23 @@ func (a *answer) member(name string, required []string) (json.RawMessage, error)
 		return nil, a.errorf("%s holds no %s: %s", a.describe(), name, a.shown(a.body))
 	}
 
-	var entries []map[string]json.RawMessage
-	if json.Unmarshal(raw, &entries) != nil {
-		// A member that is no object has none of the fields.
-		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &fields)
-		entries = []map[string]json.RawMessage{fields}
+	subject := "the " + name
+	var entries []json.RawMessage
+	isList := json.Unmarshal(raw, &entries) == nil
+	if !isList {
+		entries = []json.RawMessage{raw}
 	}
-	for _, fields := range entries {
+	for i, entry := range entries {
+		if isList {
+			subject = fmt.Sprintf("entry %d of the %s", i+1, name)
+		}
+
+		// An entry that is no object has none of the fields.
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(entry, &fields)
 		for _, field := range required {
 			if blank(fields[field]) {
-				return nil, a.errorf("the %s of %s holds no %s: %s", name, a.describe(), field, a.shown(raw))
+				return nil, a.errorf("%s of %s holds no %s: %s", subject, a.describe(), field, a.shown(entry))
 			}
 		}
 	}
@@ -174,6 +180,8 @@ type callKey struct{}
 type callInfo struct {
 	number int64
 	note   string
+	// reached says the last attempt can have reached the API and got no 429, which refuses it.
+	reached bool
 }
 
 // callOf returns req's call, an empty one for a request the client did not make.
@@ -211,7 +219,13 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		if response == nil {
-			return nil, fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
+			err = fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
+			// Nothing says the API did not carry out a create that reached it.
+			if method == http.MethodPost && info.reached {
+				err = fmt.Errorf("%w; %s", err, maybeStored)
+			}
+
+			return nil, err
 		}
 
 		// Go gives the answer that asked for a redirect it did not follow, its body closed.

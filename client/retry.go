@@ -72,8 +72,7 @@ func (s *sending) failed(attempt int, err error) error {
 		return err
 	}
 
-	// Without its *url.Error, which would make a later withoutURL drop this text with it.
-	return fmt.Errorf("attempt %d, after a %d: %w", attempt, s.status, withoutURL(err))
+	return fmt.Errorf("attempt %d, after a %d: %w", attempt, s.status, err)
 }
 
 // RoundTrip sends the request, again while the answer allows it, and returns the last answer. A
@@ -177,16 +176,15 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 
 	response, err := r.next.RoundTrip(s.req.WithContext(ctx))
 	if err != nil {
-		// Without its *url.Error, which would make a later withoutURL drop what is added here.
+		// Once the context ended, the error can be the caller's own cause and says nothing of this
+		// attempt.
+		callOf(s.req).reached = ctx.Err() != nil || !unsent(err)
 		err = s.failed(s.sent, withCause(ctx, withoutURL(err)))
 		cancel()
-		// A create without an answer may have reached the API, unless it was never sent.
-		if s.req.Method == http.MethodPost && !unsent(err) {
-			err = fmt.Errorf("%w; %s", err, maybeStored)
-		}
 
 		return nil, err
 	}
+	callOf(s.req).reached = response.StatusCode != http.StatusTooManyRequests
 	if response.Body == nil {
 		response.Body = http.NoBody
 	}
