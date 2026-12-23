@@ -471,7 +471,7 @@ func TestFake_RefusesACreate(t *testing.T) {
 		},
 		{
 			name:     "an IPv6 address with a zone",
-			record:   map[string]any{"record_type": models.TypeAAAA, "name": "www", "value": "fe80::1%eth0"},
+			record:   map[string]any{"record_type": models.TypeAAAA, "name": "www", "value": "2001:db8::1%eth0"},
 			expected: []any{"Value is not a valid ipv6 address"},
 		},
 		{
