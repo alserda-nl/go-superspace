@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,7 +25,7 @@ func TestLoggingTransport_LogsOneLinePerAttemptWithoutQueryHeadersOrBody(t *test
 		logger: logger,
 	}
 	ctx := context.WithValue(t.Context(), attemptKey{}, 2)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://control.superspace.nl/api/dns_zones/%7Bz%7D?signature=secret", strings.NewReader(`{"value": "secret"}`))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://control.superspace.nl/api/dns_zones/a%2Fb/records?page=secret", strings.NewReader(`{"value": "secret"}`))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer secret")
 
@@ -32,10 +34,31 @@ func TestLoggingTransport_LogsOneLinePerAttemptWithoutQueryHeadersOrBody(t *test
 
 	line := output.String()
 	assert.Equal(t, 1, strings.Count(line, "\n"))
-	assert.Contains(t, line, "level=DEBUG msg=\"superspace request\" method=POST path=/api/dns_zones/%7Bz%7D attempt=2 duration=")
+	assert.Contains(t, line, "level=DEBUG msg=\"superspace request\" call=0 method=POST path=/api/dns_zones/a%2Fb/records attempt=2 duration=")
 	assert.Contains(t, line, "status=201")
 	assert.NotContains(t, line, "secret")
 	assert.NotContains(t, line, "Authorization")
+}
+
+func TestLoggingTransport_LogsHowLongAnAttemptTook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		logging := &loggingTransport{
+			next: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				time.Sleep(2 * time.Second)
+
+				return stubResponse(http.StatusOK, nil, ""), nil
+			}),
+			logger: slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://control.superspace.nl/api/dns_zones", nil)
+		require.NoError(t, err)
+
+		_, err = logging.RoundTrip(request)
+
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "attempt=0 duration=2s status=200")
+	})
 }
 
 func TestLoggingTransport_LogsAFailedAttempt(t *testing.T) {
@@ -84,7 +107,7 @@ func TestLevelOf_WarnsOfTheAttemptsTheRetriesAreFor(t *testing.T) {
 			expected: slog.LevelWarn,
 		},
 		{
-			name:     "a 501, which says the address is wrong",
+			name:     "a 501, which another attempt does not change",
 			status:   http.StatusNotImplemented,
 			expected: slog.LevelDebug,
 		},
@@ -110,7 +133,7 @@ func TestLoggingTransport_LogsAFailedAttemptWithoutItsAddress(t *testing.T) {
 		next: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &url.Error{
 				Op:  "Get",
-				URL: "https://x/?signature=secret",
+				URL: "https://control.superspace.nl/api/dns_zones?page=secret",
 				Err: errors.New("connection reset"),
 			}
 		}),

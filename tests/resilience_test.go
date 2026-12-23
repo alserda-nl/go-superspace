@@ -6,7 +6,7 @@ import (
 )
 
 func TestErrors_TheAPIRefusesAsTheClientExpects(t *testing.T) {
-	// A wrong key, an unknown path and a body without its wrapper.
+	// A wrong key through the client; an unknown path and a body without its wrapper as the API answers them.
 	_, when, then := newResilienceStage(t)
 
 	// The key is wrong.
@@ -26,7 +26,7 @@ func TestErrors_TheAPIRefusesAsTheClientExpects(t *testing.T) {
 }
 
 func TestResilience_ACreateIsSentAgainAfterA429(t *testing.T) {
-	// A 429 means nothing was done, so a POST goes again.
+	// A 429 is taken as a refusal, so a POST goes again.
 	skipUnlessFake(t)
 	given, when, then := newResilienceStage(t)
 
@@ -41,7 +41,7 @@ func TestResilience_ACreateIsSentAgainAfterA429(t *testing.T) {
 }
 
 func TestResilience_AReadIsSentAgainAfterA5xx(t *testing.T) {
-	// Two 503s within the default three retries.
+	// Two 503s, fewer than the client tries again by default.
 	skipUnlessFake(t)
 	given, when, then := newResilienceStage(t)
 
@@ -79,6 +79,20 @@ func TestResilience_ACreateAnswered5xxAfterItWasStoredIsNotSentAgain(t *testing.
 	then.the_call_fails_with_status(http.StatusServiceUnavailable).
 		and().the_api_got_n_requests(http.MethodPost, 1).
 		and().the_zone_holds_n_records_of_the_run(1)
+}
+
+func TestResilience_ADeleteAnswered5xxAfterItWentThroughIsNotFound(t *testing.T) {
+	// The delete is sent again and finds the record it removed gone.
+	skipUnlessFake(t)
+	given, when, then := newRecordsStage(t)
+
+	given.a_record(given.address("www")).
+		and().the_api_answers_503_after_the_next_write_went_through()
+
+	when.it_is_deleted()
+
+	then.the_delete_is_not_found().
+		and().the_zone_holds_n_records_of_the_run(0)
 }
 
 func TestLogging_ALinePerAttemptAndNeverTheKey(t *testing.T) {

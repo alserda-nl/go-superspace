@@ -20,12 +20,7 @@ func (l *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	start := time.Now()
 	response, err := l.next.RoundTrip(req)
 
-	attributes := []slog.Attr{
-		slog.String("method", req.Method),
-		slog.String("path", req.URL.EscapedPath()),
-		slog.Int("attempt", attemptOf(req)),
-		slog.Duration("duration", time.Since(start)),
-	}
+	attributes := append(requestAttrs(req), slog.Int("attempt", attemptOf(req)), slog.Duration("duration", time.Since(start)))
 	if err != nil {
 		attributes = append(attributes, slog.String("error", withoutURL(err).Error()))
 	} else {
@@ -35,6 +30,16 @@ func (l *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	l.logger.LogAttrs(req.Context(), levelOf(response, err), "superspace request", attributes...)
 
 	return response, err
+}
+
+// requestAttrs returns what every line says of a request: the number of its call, which ties the
+// lines of one call together, its method and its path.
+func requestAttrs(req *http.Request) []slog.Attr {
+	return []slog.Attr{
+		slog.Int64("call", callOf(req).number),
+		slog.String("method", req.Method),
+		slog.String("path", req.URL.EscapedPath()),
+	}
 }
 
 // levelOf returns Warn for an attempt that got no answer or a temporary status, a 429 or a 5xx

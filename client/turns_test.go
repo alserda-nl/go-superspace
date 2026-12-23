@@ -107,7 +107,7 @@ func TestRateLimit_GivesUpAfterElevenMinutesOfRefusals(t *testing.T) {
 
 		err := callOne(t.Context(), client, "a")
 
-		assert.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests: Rate limit exceeded (after 17 attempts)")
+		assert.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests: Rate limit exceeded (after 17 attempts); the client waited 11m0s in all while the API answered 429")
 		require.Len(t, api.paths, 17)
 		assert.Equal(t, 11*time.Minute+16*answerTime, api.times[16], "the waits should be 1, 2, 4, 8, 16, 32, nine times 60 and 57 seconds")
 
@@ -116,7 +116,7 @@ func TestRateLimit_GivesUpAfterElevenMinutesOfRefusals(t *testing.T) {
 
 		err = callOne(t.Context(), client, "b")
 
-		assert.EqualError(t, err, "superspace: GET /api/b: 429 Too Many Requests: Rate limit exceeded")
+		assert.EqualError(t, err, "superspace: GET /api/b: 429 Too Many Requests: Rate limit exceeded; the client waited 11m0s in all while the API answered 429")
 		assert.Len(t, api.paths, 1)
 
 		// An answer other than a 429 starts the eleven minutes again.
@@ -231,8 +231,8 @@ func TestWithRateLimitTimeout_ARetryAfterBeyondItEndsTheTries(t *testing.T) {
 
 		err := callOne(t.Context(), client, "a")
 
-		assert.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests (after 2 attempts)")
-		assert.Equal(t, []time.Duration{0, 30*time.Second + answerTime}, api.times)
+		assert.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests (after 2 attempts); the API asks to wait 30s, and the client has 12s left to wait")
+		assert.Equal(t, []time.Duration{0, 33*time.Second + answerTime}, api.times, "30 seconds, and a tenth on top at the midpoint")
 	})
 }
 
@@ -248,9 +248,125 @@ func TestRateLimit_RequestsBehindTheOneThatGaveUpFailAfterOneSend(t *testing.T) 
 	})
 }
 
+func TestRateLimit_OnlyTheFirstInLineGoesBeforeARequestRefusedLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// early has the turn after its 429 when x, y and z come; late's 429 comes after theirs.
+		api := newClockedAPI(func(path string, nth int) *http.Response {
+			switch {
+			case path == "/api/late" && nth == 1:
+				time.Sleep(450 * time.Millisecond)
+				return refusal()
+			case path == "/api/early" && nth == 1:
+				return refusal()
+			default:
+				return stubResponse(http.StatusOK, nil, "{}")
+			}
+		})
+		client := newClockedClient(t, api)
+
+		var all sync.WaitGroup
+		for i, path := range []string{"late", "early", "x", "y", "z"} {
+			all.Go(func() {
+				time.Sleep(time.Duration(i) * 150 * time.Millisecond)
+				assert.NoError(t, callOne(t.Context(), client, path), "reading %s", path)
+			})
+		}
+		all.Wait()
+
+		// x was first in line when late was refused; y and z go after late is answered.
+		assert.Equal(t, []string{"/api/late", "/api/early", "/api/early", "/api/x", "/api/late", "/api/y", "/api/z"}, api.paths)
+	})
+}
+
+func TestRateLimit_TheCallsForZonesAndForRecordsWaitTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newClockedAPI(func(path string, nth int) *http.Response {
+			switch {
+			case path == "/api/dns_zones/z" && nth == 1:
+				return refusal()
+			case path == "/api/dns_zones/z":
+				return stubResponse(http.StatusOK, nil, `{"dns_zone":{"id":"z","records":[]}}`)
+			default:
+				return stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r"}}`)
+			}
+		})
+		client := newClockedClient(t, api)
+
+		var zone sync.WaitGroup
+		zone.Go(func() {
+			_, err := client.Zones.Get(t.Context(), "z")
+			assert.NoError(t, err)
+		})
+		time.Sleep(200 * time.Millisecond)
+		_, err := client.Records.Get(t.Context(), "z", "r")
+		zone.Wait()
+
+		// The record was asked for during the zone's wait, so it goes after the zone is answered.
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/api/dns_zones/z", "/api/dns_zones/z", "/api/dns_zones/z/records/r"}, api.paths)
+	})
+}
+
+func TestRateLimit_ARetryAfterShorterThanTheWaitDoesNotShortenIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newClockedAPI(func(_ string, nth int) *http.Response {
+			switch nth {
+			case 1:
+				return refusal()
+			case 2:
+				return stubResponse(http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}}, "")
+			default:
+				return stubResponse(http.StatusOK, nil, "{}")
+			}
+		})
+		client := newClockedClient(t, api)
+
+		require.NoError(t, callOne(t.Context(), client, "a"))
+
+		assert.Equal(t, []time.Duration{0, time.Second + answerTime, 3*time.Second + 2*answerTime}, api.times, "the second wait should stay 2 seconds")
+	})
+}
+
+func TestRateLimit_AGiveUpCountsNoMoreOnceItsTimeHasPassedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newClockedAPI(func(path string, nth int) *http.Response {
+			if path == "/api/a" || nth == 1 {
+				return refusal()
+			}
+
+			return stubResponse(http.StatusOK, nil, "{}")
+		})
+		client := newClockedClient(t, api, WithRateLimitTimeout(3*time.Second))
+		require.Error(t, callOne(t.Context(), client, "a"), "a uses up the 3 seconds")
+
+		atOnce := callOne(t.Context(), client, "b")
+		time.Sleep(3*time.Second + time.Millisecond)
+		later := callOne(t.Context(), client, "c")
+
+		require.Error(t, atOnce, "a refused request fails while the 3 seconds count")
+		assert.NoError(t, later, "3 seconds without a refusal start the count again")
+	})
+}
+
+func TestRateLimit_LogsHowFarAWaitIsAndThatItGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		api := newClockedAPI(func(string, int) *http.Response { return refusal() })
+		logger := slog.New(slog.NewTextHandler(&output, nil))
+		client := newClockedClient(t, api, WithLogger(logger), WithRateLimitTimeout(3*time.Second))
+
+		err := callOne(t.Context(), client, "a")
+
+		require.EqualError(t, err, "superspace: GET /api/a: 429 Too Many Requests: Rate limit exceeded (after 3 attempts); the client waited 3s in all while the API answered 429")
+		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=2s`)
+		assert.Contains(t, output.String(), `msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=2 wait=2s waited=1s left=0s`)
+		assert.Contains(t, output.String(), `level=WARN msg="superspace request not tried again" call=1 method=GET path=/api/a reason="the client waited 3s in all while the API answered 429"`)
+	})
+}
+
 func TestRateLimit_AnAllowanceThatRefillsFailsNoRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		allowance := &refillingAllowance{perHour: 1000, last: time.Now()}
+		allowance := &refillingAllowance{perMinute: 60, last: time.Now()}
 		client, err := New(testKey, WithHTTPClient(&http.Client{Transport: allowance}))
 		require.NoError(t, err)
 		start := time.Now()
@@ -258,7 +374,7 @@ func TestRateLimit_AnAllowanceThatRefillsFailsNoRequest(t *testing.T) {
 		failed := sendMany(client, 10, 300)
 
 		assert.Zero(t, failed, "no request should fail while the allowance refills")
-		assert.InDelta(t, 18, time.Since(start).Minutes(), 1, "300 requests take 18 minutes at 1,000 an hour")
+		assert.InDelta(t, 5, time.Since(start).Minutes(), 1, "300 requests take 5 minutes at 60 a minute")
 	})
 }
 
@@ -353,17 +469,17 @@ func TestRateLimit_WaitsForALongerRetryAfter(t *testing.T) {
 		expected   time.Duration
 	}{
 		{
-			name:       "longer than the wait",
+			name:       "longer than the wait, with a tenth on top at the midpoint",
 			retryAfter: "30",
-			expected:   30 * time.Second,
+			expected:   33 * time.Second,
 		},
 		{
 			name:       "longer than any wait of its own",
 			retryAfter: "120",
-			expected:   2 * time.Minute,
+			expected:   132 * time.Second,
 		},
 		{
-			name:       "as long as the rate limit timeout",
+			name:       "as long as the rate limit timeout, which leaves nothing to put on top",
 			retryAfter: "660",
 			expected:   11 * time.Minute,
 		},
@@ -407,12 +523,12 @@ func TestRateLimit_ARetryAfterCountsFromItsAnswer(t *testing.T) {
 
 		callAll(t, client, "a", "b", "c")
 
-		// b and c were refused with a, so their 30 seconds pass while a has the turn.
+		// b and c were refused with a, so their 30 seconds pass while a has the turn for its 33.
 		assert.Equal(t, []string{"/api/a", "/api/b", "/api/c", "/api/a", "/api/b", "/api/c"}, api.paths)
 		assert.Equal(t, []time.Duration{
-			30*time.Second + answerTime,
-			31*time.Second + 2*answerTime,
-			32*time.Second + 3*answerTime,
+			33*time.Second + answerTime,
+			34*time.Second + 2*answerTime,
+			35*time.Second + 3*answerTime,
 		}, api.times[3:])
 	})
 }
@@ -445,7 +561,7 @@ func TestRateLimit_LogsEachWait(t *testing.T) {
 
 		require.NoError(t, callOne(t.Context(), client, "a"))
 
-		assert.Contains(t, output.String(), `level=WARN msg="superspace answered 429, waiting" method=GET path=/api/a refused=1 wait=1s`)
+		assert.Contains(t, output.String(), `level=WARN msg="superspace answered 429, waiting" call=1 method=GET path=/api/a refused=1 wait=1s waited=0s left=10m59s`)
 		assert.Equal(t, 1, strings.Count(output.String(), "waiting"), "a wait should be one line")
 	})
 }
@@ -533,29 +649,29 @@ func newClockedAPI(answer func(path string, nth int) *http.Response) *clockedAPI
 	}
 }
 
-func (b *clockedAPI) RoundTrip(req *http.Request) (*http.Response, error) {
-	b.mu.Lock()
-	b.paths = append(b.paths, req.URL.Path)
-	b.times = append(b.times, time.Since(b.start))
-	b.counts[req.URL.Path]++
-	nth := b.counts[req.URL.Path]
-	b.mu.Unlock()
+func (a *clockedAPI) RoundTrip(req *http.Request) (*http.Response, error) {
+	a.mu.Lock()
+	a.paths = append(a.paths, req.URL.Path)
+	a.times = append(a.times, time.Since(a.start))
+	a.counts[req.URL.Path]++
+	nth := a.counts[req.URL.Path]
+	a.mu.Unlock()
 
 	time.Sleep(answerTime)
-	response := b.answer(req.URL.Path, nth)
+	response := a.answer(req.URL.Path, nth)
 	response.Request = req
 
 	return response, nil
 }
 
 // restart forgets what was sent and counts the time from now.
-func (b *clockedAPI) restart() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (a *clockedAPI) restart() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 
-	b.start = time.Now()
-	b.paths = nil
-	b.times = nil
+	a.start = time.Now()
+	a.paths = nil
+	a.times = nil
 }
 
 // refusal is a 429 with a made-up text.
@@ -577,8 +693,8 @@ func refuses(path string, times int) func(string, int) *http.Response {
 
 // refillingAllowance answers 429 while its allowance, empty at first, holds no whole request.
 type refillingAllowance struct {
-	// perHour is how many requests it gains in an hour.
-	perHour float64
+	// perMinute is how many requests it gains in a minute, ten minutes' worth at most.
+	perMinute float64
 
 	mu sync.Mutex
 	// left is what it holds.
@@ -594,7 +710,7 @@ func (a *refillingAllowance) RoundTrip(req *http.Request) (*http.Response, error
 	defer a.mu.Unlock()
 
 	now := time.Now()
-	a.left = min(a.perHour, a.left+a.perHour*now.Sub(a.last).Hours())
+	a.left = min(10*a.perMinute, a.left+a.perMinute*now.Sub(a.last).Minutes())
 	a.last = now
 	response := refusal()
 	if a.left >= 1 {
@@ -645,7 +761,7 @@ func retriesOf(t *testing.T, client *Client) *retryTransport {
 
 // callOne reads path under the endpoint.
 func callOne(ctx context.Context, client *Client, path string) error {
-	return client.call(ctx, http.MethodGet, []string{path}, nil, nil, nil)
+	return client.send(ctx, http.MethodGet, []string{path}, nil)
 }
 
 // callAll reads the paths at the same time, a millisecond apart so that they line up in order.
@@ -672,7 +788,7 @@ func sendMany(client *Client, goroutines, calls int) int {
 	for range goroutines {
 		all.Go(func() {
 			for left.Add(-1) >= 0 {
-				if err := callOne(context.Background(), client, "thing"); err != nil {
+				if err := callOne(context.Background(), client, "dns_zones"); err != nil {
 					failed.Add(1)
 				}
 			}

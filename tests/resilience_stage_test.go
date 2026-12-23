@@ -107,7 +107,7 @@ func (s *resilienceStage) the_zone_holds_n_records_of_the_run(count int) *resili
 }
 
 func (s *resilienceStage) the_log_warns_of_the_wait() *resilienceStage {
-	s.assert.Contains(s.log.String(), `level=WARN msg="superspace answered 429, waiting" method=POST`)
+	s.assert.Regexp(`level=WARN msg="superspace answered 429, waiting" call=\d+ method=POST`, s.log.String())
 	return s
 }
 

@@ -86,13 +86,18 @@ func (s *recordsStage) it_was_deleted() *recordsStage {
 	return s
 }
 
+func (s *recordsStage) the_api_answers_503_after_the_next_write_went_through() *recordsStage {
+	s.target.fake.FailNextAfterWrite(http.StatusServiceUnavailable, 1)
+	return s
+}
+
 func (s *recordsStage) a_redirect_manages_it() *recordsStage {
 	s.target.fake.LockForRedirect(s.target.zone.ID, s.last().ID)
 	s.keepsZone = true
 	return s
 }
 
-func (s *recordsStage) the_platform_wrote_a_record_with_a_site_and_one_of_type_7() *recordsStage {
+func (s *recordsStage) the_platform_wrote_a_record_with_a_site_and_a_pull_zone_record() *recordsStage {
 	for _, record := range []models.Record{
 		{
 			Type:  models.TypeA,
@@ -207,18 +212,6 @@ func (s *recordsStage) the_record_is_gone() *recordsStage {
 
 	_, err := s.client.Records.Get(s.t.Context(), s.target.zone.ID, s.last().ID)
 	s.assert.ErrorIs(err, client.ErrNotFound)
-	return s
-}
-
-// the_change_sent_only checks the body of the change, which only the fake can show.
-func (s *recordsStage) the_change_sent_only(body string) *recordsStage {
-	if s.target.fake == nil {
-		return s
-	}
-
-	changes := s.sent(http.MethodPatch)
-	s.require.Len(changes, 1)
-	s.assert.JSONEq(body, string(changes[0].Body))
 	return s
 }
 

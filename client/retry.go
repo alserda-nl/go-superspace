@@ -8,13 +8,20 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
 )
 
-// longestWait caps the doubling wait after a 5xx.
-const longestWait = 5 * time.Second
+// longestServerErrorWait caps the doubling wait after a 5xx.
+const longestServerErrorWait = 5 * time.Second
+
+// attemptTimeout is how long one attempt may take, from sending it to the end of its answer.
+const attemptTimeout = time.Minute
+
+// errAttemptTimeout is the cause of an attempt that attemptTimeout cut off.
+var errAttemptTimeout = fmt.Errorf("the attempt took longer than %s", attemptTimeout)
 
 // How the client rides out a 429: the wait before the refused request is tried again, and what that
 // doubles up to while its tries are refused too.
@@ -34,7 +41,7 @@ type retryTransport struct {
 	next http.RoundTripper
 	// turns says when a request may go.
 	turns *turns
-	// maxRetries is how often a 5xx that allows it is tried again; with 0 a 429 is not either.
+	// maxRetries is how often a 5xx that allows it is tried again; 0 turns off the tries after a 429 too.
 	maxRetries int
 	// firstWait is the wait after the first 5xx, doubled for each one after it.
 	firstWait time.Duration
@@ -71,7 +78,7 @@ func (s *sending) failed(attempt int, err error) error {
 // RoundTrip sends the request, again while the answer allows it, and returns the last answer. A
 // context that ends during a wait fails it.
 func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	s := &sending{req: req, sent: attemptOf(req)}
+	s := &sending{req: req}
 	for retry := 1; ; retry++ {
 		response, err := r.sendInTurn(s)
 		if err != nil {
@@ -81,8 +88,9 @@ func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return response, nil
 		}
 
-		wait := r.waitFor(retry, response)
-		if wait > longestRetryAfter {
+		wait, inTime := r.serverErrorWait(retry, response)
+		if !inTime {
+			r.giveUp(s.req, tooLong(wait))
 			return response, nil
 		}
 
@@ -100,31 +108,39 @@ func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// sendInTurn sends s when its turn comes and returns the answer. After a 429 it takes the turn and
-// keeps it, and tries again until the API answers otherwise or the client gives up.
+// sendInTurn sends s when its turn comes and returns the answer, a 429 only after waiting it out.
 func (r *retryTransport) sendInTurn(s *sending) (*http.Response, error) {
-	ctx := s.req.Context()
-	if err := r.turns.wait(ctx); err != nil {
+	if err := r.turns.wait(s.req.Context()); err != nil {
 		closeBody(s.req)
 		return nil, s.failed(s.sent+1, err)
 	}
 
 	response, err := r.send(s)
-	if err != nil || !r.waitsOut(s) {
+	if err != nil || s.status != http.StatusTooManyRequests || !r.waitsOut() {
 		return response, err
 	}
 
-	if err := r.turns.turn.take(ctx); err != nil {
+	return r.waitOutRefusals(s, response)
+}
+
+// waitOutRefusals takes the turn after a 429 and keeps it, trying s again until the API answers
+// otherwise or the client gives up.
+func (r *retryTransport) waitOutRefusals(s *sending, response *http.Response) (*http.Response, error) {
+	if asked := time.Until(s.notBefore); asked > r.rateLimitTimeout {
+		r.giveUp(s.req, tooLong(asked))
+		return response, nil
+	}
+
+	release, err := r.turns.keep(s.req.Context())
+	if err != nil {
 		return nil, fmt.Errorf("waiting to send it again after a 429: %w", err)
 	}
-	defer r.turns.turn.release()
+	defer release()
 
-	r.turns.kept.Store(true)
-	defer r.turns.kept.Store(false)
-
-	for r.waitsOut(s) {
-		wait, inTime := r.refusalWait(s.notBefore)
-		if !inTime {
+	for s.status == http.StatusTooManyRequests {
+		wait, stop := r.refusalWait(s.notBefore)
+		if stop != "" {
+			r.giveUp(s.req, stop)
 			return response, nil
 		}
 
@@ -151,14 +167,24 @@ func (r *retryTransport) sendInTurn(s *sending) (*http.Response, error) {
 	return response, nil
 }
 
-// send sends s once. It keeps a 429's body and frees its connection for the wait; any other answer
-// starts the count of refusals in a row again.
+// send sends s once, with attemptTimeout for the attempt and its answer. It keeps a 429's body and
+// frees its connection for the wait; any other answer starts the count of refusals again.
 func (r *retryTransport) send(s *sending) (*http.Response, error) {
 	s.sent++
-	response, err := r.next.RoundTrip(withAttempt(s.req, s.sent))
+	ctx, cancel := context.WithTimeoutCause(context.WithValue(s.req.Context(), attemptKey{}, s.sent), attemptTimeout, errAttemptTimeout)
+
+	response, err := r.next.RoundTrip(s.req.WithContext(ctx))
 	if err != nil {
-		return nil, s.failed(s.sent, err)
+		err = s.failed(s.sent, withCause(ctx, err))
+		cancel()
+		// A create without an answer may have reached the API, unless no connection was made.
+		if s.req.Method == http.MethodPost && !undialed(err) {
+			err = fmt.Errorf("%w; %s", err, maybeStored)
+		}
+
+		return nil, err
 	}
+	response.Body = &attemptBody{ReadCloser: response.Body, ctx: ctx, cancel: cancel}
 
 	s.status = response.StatusCode
 	if response.StatusCode == http.StatusTooManyRequests {
@@ -166,33 +192,59 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 		s.notBefore = time.Now().Add(asked)
 		keepBody(response)
 	} else {
-		r.turns.refusals.Store(0)
+		r.turns.answered()
 	}
 
 	return response, nil
 }
 
-// withAttempt returns req numbered as its call's attempt.
-func withAttempt(req *http.Request, attempt int) *http.Request {
-	return req.WithContext(context.WithValue(req.Context(), attemptKey{}, attempt))
+// attemptBody is an answer's body under its attempt's time limit: closing it ends the limit, and a
+// read that the limit cut off says so.
+type attemptBody struct {
+	io.ReadCloser
+
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-// waitsOut reports whether s got a 429 to try again: not when the client never tries again, nor when the
-// Retry-After asks for more than rateLimitTimeout.
-func (r *retryTransport) waitsOut(s *sending) bool {
-	if s.status != http.StatusTooManyRequests || r.maxRetries == 0 || r.rateLimitTimeout == 0 {
-		return false
+func (b *attemptBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = withCause(b.ctx, err)
 	}
 
-	return time.Until(s.notBefore) <= r.rateLimitTimeout
+	return n, err
 }
 
-// retryable reports whether status is a 5xx worth another attempt. A POST is not sent again: a
-// 5xx can come after the API stored the record.
+func (b *attemptBody) Close() error {
+	defer b.cancel()
+
+	return b.ReadCloser.Close()
+}
+
+// undialed reports whether err shows that no connection was made, so nothing reached the API.
+func undialed(err error) bool {
+	var opErr *net.OpError
+
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+// waitsOut reports whether the client tries a request again after a 429 at all.
+func (r *retryTransport) waitsOut() bool {
+	return r.maxRetries > 0 && r.rateLimitTimeout > 0
+}
+
+// retryable reports whether an answer with status is worth another attempt. A POST is not sent
+// again: the API may have stored the record before it answered a 5xx.
 func retryable(method string, status int) bool {
+	return method != http.MethodPost && serverError(status)
+}
+
+// serverError reports whether status is a 5xx that can pass by itself: 500, 502, 503 or 504.
+func serverError(status int) bool {
 	switch status {
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return method != http.MethodPost
+		return true
 	default:
 		return false
 	}
@@ -204,34 +256,47 @@ func temporary(status int) bool {
 	return status == http.StatusTooManyRequests || (status >= http.StatusInternalServerError && status != http.StatusNotImplemented)
 }
 
-// waitFor returns the wait before a retry after a 5xx: Retry-After when the answer has a usable one,
-// otherwise firstWait doubled per retry, capped at longestWait, plus or minus 20 percent.
-func (r *retryTransport) waitFor(retry int, response *http.Response) time.Duration {
-	if wait, ok := retryAfter(response.Header.Get("Retry-After")); ok {
-		return wait
+// serverErrorWait returns the wait before a retry after a 5xx: firstWait doubled per retry, capped
+// at longestServerErrorWait, plus or minus 20 percent, or what a usable Retry-After asks for. It
+// reports false, with what was asked, when that is more than longestRetryAfter.
+func (r *retryTransport) serverErrorWait(retry int, response *http.Response) (time.Duration, bool) {
+	asked, ok := retryAfter(response.Header.Get("Retry-After"))
+	switch {
+	case !ok:
+		return r.jitter(doubled(r.firstWait, longestServerErrorWait, retry-1)), true
+	case asked > longestRetryAfter:
+		return asked, false
+	default:
+		return r.atLeast(asked), true
 	}
-
-	return r.jitter(doubled(r.firstWait, longestWait, retry-1))
 }
 
 // refusalWait returns the wait before a refused request is tried again, at least until notBefore,
-// and false when rateLimitTimeout leaves no time for it. The caller holds the turn.
-func (r *retryTransport) refusalWait(notBefore time.Time) (time.Duration, bool) {
-	refusals := int(r.turns.refusals.Load())
-	left := r.rateLimitTimeout
-	if refusals > 0 {
-		left -= r.turns.waited
-	}
-
+// or why rateLimitTimeout leaves no time for it. The caller holds the turn.
+func (r *retryTransport) refusalWait(notBefore time.Time) (time.Duration, string) {
+	used := r.turns.used(r.rateLimitTimeout)
+	left := r.rateLimitTimeout - used
 	// The API asked for it before the request queued for the turn, which may have taken most of it.
 	asked := time.Until(notBefore).Round(time.Millisecond)
-	if left <= 0 || asked > left {
-		return 0, false
+	switch {
+	case left <= 0:
+		return 0, fmt.Sprintf("the client waited %s in all while the API answered 429", used)
+	case asked > left:
+		return 0, fmt.Sprintf("the API asks to wait %s, and the client has %s left to wait", asked, left)
 	}
 
-	wait := min(r.jitter(doubled(firstRefusalWait, longestRefusalWait, refusals)), left)
+	wait := min(r.jitter(doubled(firstRefusalWait, longestRefusalWait, int(r.turns.refusals.Load()))), left)
+	if asked > wait {
+		// What the API asks for is the least to wait.
+		wait = max(asked, min(r.atLeast(asked), left))
+	}
 
-	return max(asked, wait), true
+	return wait, ""
+}
+
+// tooLong is why an answer that asks to wait longer than the client does is not tried again.
+func tooLong(asked time.Duration) string {
+	return fmt.Sprintf("the API asks to wait %s, longer than the client waits", asked.Round(time.Second))
 }
 
 // doubled returns first doubled as many times as times says, longest at most.
@@ -249,21 +314,37 @@ func (r *retryTransport) jitter(wait time.Duration) time.Duration {
 	return time.Duration(float64(wait) * (0.8 + 0.4*r.randFloat())).Round(time.Millisecond)
 }
 
-// logWait says why nothing goes for wait.
+// atLeast returns asked plus up to 20 percent, so that clients the API sent away together do not
+// come back together.
+func (r *retryTransport) atLeast(asked time.Duration) time.Duration {
+	return asked + time.Duration(0.2*r.randFloat()*float64(asked)).Round(time.Millisecond)
+}
+
+// logWait says why nothing goes for wait, and how much of rateLimitTimeout is used and left.
 func (r *retryTransport) logWait(req *http.Request, wait time.Duration) {
 	if r.logger == nil {
 		return
 	}
 
-	r.logger.LogAttrs(
-		req.Context(),
-		slog.LevelWarn,
-		"superspace answered 429, waiting",
-		slog.String("method", req.Method),
-		slog.String("path", req.URL.EscapedPath()),
+	used := r.turns.used(r.rateLimitTimeout)
+	attributes := append(
+		requestAttrs(req),
 		slog.Int("refused", int(r.turns.refusals.Load())+1),
 		slog.Duration("wait", wait),
+		slog.Duration("waited", used),
+		slog.Duration("left", r.rateLimitTimeout-used-wait),
 	)
+	r.logger.LogAttrs(req.Context(), slog.LevelWarn, "superspace answered 429, waiting", attributes...)
+}
+
+// giveUp notes on req's call why its answer is not tried again, for the error, and logs it.
+func (r *retryTransport) giveUp(req *http.Request, reason string) {
+	callOf(req).note = reason
+	if r.logger == nil {
+		return
+	}
+
+	r.logger.LogAttrs(req.Context(), slog.LevelWarn, "superspace request not tried again", append(requestAttrs(req), slog.String("reason", reason))...)
 }
 
 // longestRetryAfter is the longest Retry-After the retries after a 5xx wait for; a longer one
@@ -297,14 +378,39 @@ func sleepBefore(again *http.Request, wait time.Duration, status int) error {
 	return nil
 }
 
-// sleep waits for wait, or returns ctx's cause when ctx ends first.
+// endOf returns why ctx ended, nil while it has not: its cause, after ctx.Err() when the two
+// differ, so that errors.Is finds both.
+func endOf(ctx context.Context) error {
+	err, cause := ctx.Err(), context.Cause(ctx)
+	if err == nil || errors.Is(cause, err) {
+		return cause
+	}
+
+	return fmt.Errorf("%w: %w", err, cause)
+}
+
+// withCause adds why ctx ended to err when err does not hold it already: Go's HTTP/2 transport
+// fails such a request with the context's error, which loses the cause.
+func withCause(ctx context.Context, err error) error {
+	cause := context.Cause(ctx)
+	switch {
+	case cause == nil || errors.Is(err, cause):
+		return err
+	case errors.Is(err, ctx.Err()):
+		return fmt.Errorf("%w: %w", err, cause)
+	default:
+		return fmt.Errorf("%w: %w", err, endOf(ctx))
+	}
+}
+
+// sleep waits for wait, or returns why ctx ended when that comes first.
 func sleep(ctx context.Context, wait time.Duration) error {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
 	select {
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return endOf(ctx)
 	case <-timer.C:
 		return nil
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,7 +17,7 @@ func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." {
-			return nil, fmt.Errorf("%w: the path /%s has a part that is empty, \".\" or \"..\"", ErrInvalidArgument, strings.Join(segments, "/"))
+			return nil, fmt.Errorf("%w: a zone or record ID is empty, \".\" or \"..\", in /%s", ErrInvalidArgument, strings.Join(segments, "/"))
 		}
 
 		escaped[i] = url.PathEscape(segment)
@@ -32,72 +31,63 @@ func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 	return &address, nil
 }
 
-// callFor sends a call and returns the member of the answer called name, which must be there.
-func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, body any, name string) (T, error) {
-	var member T
-	var answered map[string]json.RawMessage
-	if err := c.call(ctx, method, segments, query, body, &answered); err != nil {
-		return member, err
+// callFor sends a call and returns the member of the answer called name, which must be there
+// with each of the required fields.
+func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, body any, name string, required ...string) (T, error) {
+	var member, none T
+
+	got, err := c.call(ctx, method, segments, query, body)
+	if err != nil {
+		return none, err
 	}
 
-	path := c.endpoint.EscapedPath() + "/" + strings.Join(segments, "/")
-	raw, found := answered[name]
-	if !found || string(raw) == "null" {
-		return member, fmt.Errorf("superspace: %s %s: the answer holds no %s", method, path, name)
+	raw, err := got.member(name, required)
+	if err != nil {
+		return none, err
 	}
 	if err := json.Unmarshal(raw, &member); err != nil {
-		return member, fmt.Errorf("superspace: %s %s: decoding %s: %w: %s", method, path, name, err, shorten(string(raw)))
+		return none, got.errorf("decoding %s: %w: %s", name, err, shorten(string(raw)))
 	}
 
 	return member, nil
 }
 
-// call sends a request to the API path made of segments and decodes the answer into out.
-func (c *Client) call(ctx context.Context, method string, segments []string, query url.Values, body, out any) error {
-	address, err := c.apiURL(segments, query)
+// send sends a call whose answer holds nothing to read. A body that is not JSON is the page of
+// something other than the API, so it fails.
+func (c *Client) send(ctx context.Context, method string, segments []string, body any) error {
+	got, err := c.call(ctx, method, segments, nil, body)
 	if err != nil {
 		return err
 	}
-
-	return c.send(ctx, method, address, body, out)
-}
-
-// send sends one request with body as JSON, when there is one, and decodes the answer into out,
-// when out is not nil.
-func (c *Client) send(ctx context.Context, method string, address *url.URL, body, out any) error {
-	var content []byte
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("superspace: %s %s: encoding the body: %w", method, address.EscapedPath(), err)
-		}
-
-		content = encoded
-	}
-
-	got, err := c.exchange(ctx, method, address, content)
-	if err != nil {
-		return err
-	}
-
-	return decode(method, address, got, out)
-}
-
-// decode decodes the answer to a request for address into out, when out is not nil.
-func decode(method string, address *url.URL, got *answer, out any) error {
-	if out == nil {
-		return nil
-	}
-
-	if err := json.Unmarshal(got.body, out); err != nil {
-		return fmt.Errorf("superspace: %s %s: decoding %s: %w: %s", method, address.EscapedPath(), got.describe(), err, shorten(string(got.body)))
+	if len(bytes.TrimSpace(got.body)) > 0 && !json.Valid(got.body) {
+		return got.errorf("%s is not JSON: %s", got.describe(), shorten(string(got.body)))
 	}
 
 	return nil
 }
 
+// call sends a request to the API path made of segments, with body as JSON when there is one,
+// and returns the answer.
+func (c *Client) call(ctx context.Context, method string, segments []string, query url.Values, body any) (*answer, error) {
+	address, err := c.apiURL(segments, query)
+	if err != nil {
+		return nil, err
+	}
+
+	var content []byte
+	if body != nil {
+		if content, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("superspace: %s %s: encoding the body: %w", method, address.EscapedPath(), err)
+		}
+	}
+
+	return c.exchange(ctx, method, address, content)
+}
+
 // answer is what a request got back: its status, its headers and its body, read whole.
 type answer struct {
+	// method and path are the request's, for an error about its answer.
+	method, path string
 	// status is the answer's HTTP status.
 	status int
 	// header holds the answer's headers.
@@ -116,8 +106,66 @@ func (a *answer) describe() string {
 	return fmt.Sprintf("the %d answer", a.status)
 }
 
+// errorf returns an error about the answer, led by its request as every error of a call is.
+func (a *answer) errorf(format string, args ...any) error {
+	return fmt.Errorf("superspace: %s %s: "+format, append([]any{a.method, a.path}, args...)...)
+}
+
+// member returns the answer's member called name. It fails when the answer is no JSON object,
+// lacks the member, or the member lacks one of the required fields.
+func (a *answer) member(name string, required []string) (json.RawMessage, error) {
+	if len(bytes.TrimSpace(a.body)) == 0 {
+		return nil, a.errorf("%s is empty", a.describe())
+	}
+
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(a.body, &members); err != nil {
+		return nil, a.errorf("decoding %s: %w: %s", a.describe(), err, shorten(string(a.body)))
+	}
+
+	raw := members[name]
+	if blank(raw) {
+		return nil, a.errorf("%s holds no %s: %s", a.describe(), name, shorten(string(a.body)))
+	}
+
+	// A member that is no object has none of the fields.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	for _, field := range required {
+		if blank(fields[field]) {
+			return nil, a.errorf("the %s of %s holds no %s: %s", name, a.describe(), field, shorten(string(raw)))
+		}
+	}
+
+	return raw, nil
+}
+
+// blank reports whether a JSON value is missing, null or an empty string.
+func blank(value json.RawMessage) bool {
+	return len(value) == 0 || string(value) == "null" || string(value) == `""`
+}
+
+// callKey carries a call's callInfo in the context of its requests.
+type callKey struct{}
+
+// callInfo is what the requests of one call share: its number, for the log, and what the
+// retries add to its error.
+type callInfo struct {
+	number int64
+	note   string
+}
+
+// callOf returns req's call, an empty one for a request the client did not make.
+func callOf(req *http.Request) *callInfo {
+	if info, ok := req.Context().Value(callKey{}).(*callInfo); ok {
+		return info
+	}
+
+	return &callInfo{}
+}
+
 // exchange sends one request, with content as its JSON body when it is not nil, and returns the
-// answer. An answer of 400 or above becomes an *APIError, and one longer than answerLimit fails.
+// answer. One that is no success becomes an *APIError, and one longer than answerLimit fails.
 func (c *Client) exchange(ctx context.Context, method string, address *url.URL, content []byte) (*answer, error) {
 	path := address.EscapedPath()
 
@@ -127,7 +175,8 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 		body = bytes.NewReader(content)
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, address.String(), body)
+	info := &callInfo{number: c.calls.Add(1)}
+	request, err := http.NewRequestWithContext(context.WithValue(ctx, callKey{}, info), method, address.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("superspace: %s %s: %w", method, path, err)
 	}
@@ -139,47 +188,49 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("superspace: %s %s: %w", method, path, withCause(ctx, withoutURL(err)))
+		return nil, fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	got := &answer{status: response.StatusCode, header: response.Header}
-	got.body, err = readAnswer(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("superspace: %s %s: reading %s: %w", method, path, got.describe(), withCause(ctx, err))
+	got := &answer{method: method, path: path, status: response.StatusCode, header: response.Header}
+	read, readErr := readAnswer(response.Body)
+	// An answer that repeats the request's headers would put the key in an error.
+	got.body = bytes.ReplaceAll(read, []byte(c.key()), []byte(hidden))
+	if readErr != nil {
+		readErr = fmt.Errorf("reading %s: %w", got.describe(), readErr)
 	}
-	if response.StatusCode >= http.StatusBadRequest {
-		apiErr := newAPIError(method, path, response.StatusCode, got.body)
+
+	if got.status >= http.StatusMultipleChoices {
+		apiErr := newAPIError(method, path, got.status, got.body)
 		apiErr.Attempts = attemptOf(response.Request)
+		apiErr.note = info.note
+		if readErr != nil {
+			apiErr.cut = true
+			return nil, fmt.Errorf("%w: %w", apiErr, readErr)
+		}
+
 		return nil, apiErr
+	}
+	if readErr != nil {
+		return nil, got.errorf("%w", readErr)
 	}
 
 	return got, nil
-}
-
-// withCause adds the cause of ctx's end to err when err does not hold it already: Go's HTTP/2
-// transport fails such a request with the context's error, which loses the cause.
-func withCause(ctx context.Context, err error) error {
-	cause := context.Cause(ctx)
-	if cause == nil || errors.Is(err, cause) {
-		return err
-	}
-
-	return fmt.Errorf("%w: %w", err, cause)
 }
 
 // answerLimit is the most of an answer the client reads, so an answer that does not end cannot
 // fill the memory.
 const answerLimit = 32 << 20
 
-// readAnswer reads body whole, up to answerLimit, and fails for a longer one.
+// readAnswer reads body up to answerLimit. It returns what it read, also when it fails: for a
+// longer body, or for one that breaks off.
 func readAnswer(body io.Reader) ([]byte, error) {
 	content, err := io.ReadAll(io.LimitReader(body, answerLimit+1))
 	if err != nil {
-		return nil, err
+		return content, err
 	}
 	if len(content) > answerLimit {
-		return nil, fmt.Errorf("it is longer than %d MiB, the most the client reads", answerLimit>>20)
+		return content[:answerLimit], fmt.Errorf("it is longer than %d MiB, the most the client reads", answerLimit>>20)
 	}
 
 	return content, nil

@@ -340,7 +340,7 @@ func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	s.require.NoError(err)
 	request.Header.Set("Authorization", "Bearer "+s.target.key())
 	request.Header.Set("Content-Type", "application/json")
-	// Without it the API's 400 and its 404 for an unknown path carry no JSON.
+	// Without it the API's 404 for an unknown path carries no JSON.
 	request.Header.Set("Accept", "application/json")
 
 	sender := &http.Client{

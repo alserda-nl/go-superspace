@@ -14,14 +14,18 @@ import (
 	"github.com/alserda-nl/go-superspace/normalize"
 )
 
-// casesStage sends one row of the table as raw JSON and compares the API's answers with it.
+// casesStage sends one row of the table and compares the API's answers with it.
 type casesStage struct {
 	*stage
 
+	// table is the stage of the whole table, which removes what a row leaves behind.
+	table   *stage
 	row     cases.Case
 	status  int
 	answer  map[string]any
 	created any
+	// record is what the client returned for the row.
+	record *models.Record
 }
 
 // newCasesStage returns the stages of one row, on the stage of the whole table, failing t.
@@ -34,7 +38,8 @@ func newCasesStage(t *testing.T, table *stage, row cases.Case) (*casesStage, *ca
 			target:  table.target,
 			client:  table.client,
 		},
-		row: inTarget(table, row),
+		table: table,
+		row:   inTarget(table, row),
 	}
 
 	return s, s, s
@@ -134,16 +139,30 @@ func (s *casesStage) the_row_in_the_form_normalize_gives() *casesStage {
 	return s
 }
 
-func (s *casesStage) the_create_is_sent(table *stage) *casesStage {
+func (s *casesStage) the_create_is_sent() *casesStage {
 	s.send(http.MethodPost, s.zonePath()+"/records", s.row.Send)
 
 	// A record is remembered before anything is checked, so that the table's stage removes it.
 	s.created = s.answer["dns_record"]
 	if fields, ok := s.created.(map[string]any); ok {
 		if id, ok := fields["id"].(string); ok {
-			table.track(id)
+			s.table.track(id)
 		}
 	}
+
+	return s
+}
+
+// the_row_is_created_through_the_client sends the row as a caller does, in a models.RecordCreate.
+func (s *casesStage) the_row_is_created_through_the_client() *casesStage {
+	encoded, err := json.Marshal(s.row.Send)
+	s.require.NoError(err)
+	var record models.RecordCreate
+	s.require.NoError(json.Unmarshal(encoded, &record), "the row as a models.RecordCreate")
+
+	s.record, s.err = s.table.create(s.t.Context(), record)
+	s.require.NoError(s.err)
+	s.created = map[string]any{"id": s.record.ID}
 
 	return s
 }
@@ -167,30 +186,60 @@ func (s *casesStage) it_is_answered_as_the_row_says() *casesStage {
 }
 
 func (s *casesStage) it_is_stored_as_what_normalize_counts_as_the_same() *casesStage {
-	s.require.Equal(http.StatusOK, s.status, "the answer: %v", s.answer)
-	stored, ok := s.created.(map[string]any)
-	s.require.True(ok, "not an object: %v", s.created)
-
 	sentName, _ := s.row.Send["name"].(string)
-	storedName, _ := stored["name"].(string)
-	s.assert.True(normalize.SameName(s.target.zone.Name, sentName, storedName), "name %q and %q", sentName, storedName)
+	s.assert.True(normalize.SameName(s.target.zone.Name, sentName, s.record.Name), "name %q and %q", sentName, s.record.Name)
 
 	sentValue, _ := s.row.Send["value"].(string)
-	storedValue, _ := stored["value"].(string)
-	s.assert.True(normalize.SameValue(s.sentType(), sentValue, storedValue), "value %q and %q", sentValue, storedValue)
+	s.assert.True(normalize.SameValue(s.sentType(), sentValue, s.record.Value), "value %q and %q", sentValue, s.record.Value)
 
 	return s
 }
 
-// the_rows_change_is_answered_as_it_says does nothing for a row without a change.
-func (s *casesStage) the_rows_change_is_answered_as_it_says() *casesStage {
-	change := s.row.Change
-	if change == nil {
+// it_holds_the_fields_beside_its_name_and_value checks them against what the row says is stored.
+func (s *casesStage) it_holds_the_fields_beside_its_name_and_value() *casesStage {
+	actual := map[string]any{
+		"record_type": s.record.Type,
+		"ttl":         s.record.TTL,
+		"priority":    s.record.Priority,
+		"weight":      s.record.Weight,
+		"port":        s.record.Port,
+		"flags":       s.record.Flags,
+		"record_tag":  s.record.Tag,
+	}
+	expected := map[string]any{}
+	for field := range actual {
+		if stored, ok := s.row.Stored[field]; ok {
+			expected[field] = stored
+		}
+	}
+
+	// As the API would give them, so that a number compares as one.
+	encoded, err := json.Marshal(actual)
+	s.require.NoError(err)
+	var returned map[string]any
+	s.require.NoError(json.Unmarshal(encoded, &returned))
+	s.holds(expected, returned)
+
+	return s
+}
+
+// the_rows_change_is_sent does nothing for a row without a change.
+func (s *casesStage) the_rows_change_is_sent() *casesStage {
+	if s.row.Change == nil {
 		return s
 	}
 
 	s.require.NoError(s.target.writable(s.createdID()))
-	s.send(http.MethodPatch, s.recordPath(), change.Send)
+	s.send(http.MethodPatch, s.recordPath(), s.row.Change.Send)
+
+	return s
+}
+
+func (s *casesStage) the_change_is_answered_as_the_row_says() *casesStage {
+	change := s.row.Change
+	if change == nil {
+		return s
+	}
 
 	s.require.Equal(change.Status, s.status, "the answer: %v", s.answer)
 	actual := s.read(s.recordPath(), "dns_record")
@@ -210,8 +259,16 @@ func (s *casesStage) the_record_is_deleted() *casesStage {
 	}
 
 	s.require.NoError(s.target.writable(s.createdID()))
-	status, answered := s.raw(http.MethodDelete, s.recordPath(), "")
-	s.assert.Equal(http.StatusAccepted, status, "the answer: %v", answered)
+	s.status, s.answer = s.raw(http.MethodDelete, s.recordPath(), "")
+
+	return s
+}
+
+func (s *casesStage) the_delete_is_accepted() *casesStage {
+	if s.created != nil {
+		s.assert.Equal(http.StatusAccepted, s.status, "the answer: %v", s.answer)
+	}
+
 	return s
 }
 
@@ -249,11 +306,17 @@ func TestCases_TheAPIAnswersEveryRowAsTheTableSays(t *testing.T) {
 			given, when, then := newCasesStage(t, table, row)
 			defer func() { limited = given.limited }()
 
-			when.the_create_is_sent(table)
+			when.the_create_is_sent()
 
-			then.it_is_answered_as_the_row_says().
-				and().the_rows_change_is_answered_as_it_says().
-				and().the_record_is_deleted()
+			then.it_is_answered_as_the_row_says()
+
+			when.the_rows_change_is_sent()
+
+			then.the_change_is_answered_as_the_row_says()
+
+			when.the_record_is_deleted()
+
+			then.the_delete_is_accepted()
 		})
 		if limited {
 			break
@@ -262,7 +325,7 @@ func TestCases_TheAPIAnswersEveryRowAsTheTableSays(t *testing.T) {
 }
 
 func TestCases_TheFakeStoresWhatNormalizeGivesAsTheSame(t *testing.T) {
-	// A row sends a raw spelling; this sends the form normalize gives, which is what a caller sends.
+	// A row sends a raw spelling as JSON; a caller sends the form normalize gives, through the client.
 	skipUnlessFake(t)
 	table := newStage(t)
 
@@ -276,10 +339,14 @@ func TestCases_TheFakeStoresWhatNormalizeGivesAsTheSame(t *testing.T) {
 
 			given.the_row_in_the_form_normalize_gives()
 
-			when.the_create_is_sent(table)
+			when.the_row_is_created_through_the_client()
 
 			then.it_is_stored_as_what_normalize_counts_as_the_same().
-				and().the_record_is_deleted()
+				and().it_holds_the_fields_beside_its_name_and_value()
+
+			when.the_record_is_deleted()
+
+			then.the_delete_is_accepted()
 		})
 	}
 }

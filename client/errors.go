@@ -15,9 +15,12 @@ const jsonMediaType = "application/json"
 // textShown is how many characters of a body an error's text shows: some are a whole HTML page.
 const textShown = 300
 
+// maybeStored ends the error of a create that can have reached the API without an answer that says so.
+const maybeStored = "the API may have stored the record, so read the zone before creating it again"
+
 // The errors to match with errors.Is.
 var (
-	// ErrInvalidConfig is New's error for an empty key or an option it cannot use.
+	// ErrInvalidConfig is New's error for a key or an option it cannot use.
 	ErrInvalidConfig = errors.New("superspace: invalid client configuration")
 	// ErrInvalidArgument is the error of a call given an ID it cannot send; no request is sent.
 	ErrInvalidArgument = errors.New("superspace: invalid argument")
@@ -31,16 +34,21 @@ var (
 	ErrAmbiguousZone = errors.New("superspace: more than one zone with that name")
 )
 
-// APIError is the API's answer to a call when its status is 400 or above; errors.As finds it in a
-// call's error.
+// APIError is the API's answer to a call when it is no success, a status of 300 or above;
+// errors.As finds it in a call's error.
 type APIError struct {
 	Method     string
-	Path       string // with /api
+	Path       string // the request's path, the endpoint's own included
 	StatusCode int
 	Messages   []string // the texts of "errors", or the one of "error"; without a carriage return at the end
-	Code       string
-	Text       string // the body, when no message could be read from it
-	Attempts   int
+	Code       string   // the API's code for the refusal, such as record_managed_by_redirect; empty without one
+	Text       string   // the body, when no message could be read from it
+	Attempts   int      // how often the request was sent
+
+	// note is what the retries add to the text: why they did not try again.
+	note string
+	// cut says the body broke off, so an empty one does not show that the ID is unknown.
+	cut bool
 }
 
 // Error describes the call and the API's answer in one line.
@@ -49,16 +57,28 @@ func (e *APIError) Error() string {
 
 	text := fmt.Sprintf("superspace: %s %s: %d %s", e.Method, e.Path, e.StatusCode, status)
 	// A part that only repeats the status adds nothing.
+	parts := 0
 	for _, part := range []string{strings.Join(e.Messages, "; "), shorten(e.Text)} {
 		if part != "" && !strings.EqualFold(part, status) {
 			text = fmt.Sprintf("%s: %s", text, part)
+			parts++
 		}
+	}
+	// The API's 404 for a path it does not have says no more than its status.
+	if e.StatusCode == http.StatusNotFound && parts == 0 && len(e.Messages) > 0 {
+		text += ": the API does not know this path"
 	}
 	if e.Code != "" {
 		text = fmt.Sprintf("%s (%s)", text, e.Code)
 	}
 	if e.Attempts > 1 {
 		text = fmt.Sprintf("%s (after %d attempts)", text, e.Attempts)
+	}
+	if e.note != "" {
+		text = fmt.Sprintf("%s; %s", text, e.note)
+	}
+	if e.Method == http.MethodPost && serverError(e.StatusCode) {
+		text = fmt.Sprintf("%s; %s", text, maybeStored)
 	}
 
 	return text
@@ -69,7 +89,7 @@ func (e *APIError) Error() string {
 func (e *APIError) Is(target error) bool {
 	switch target {
 	case ErrNotFound:
-		return e.StatusCode == http.StatusNotFound && len(e.Messages) == 0 && e.Text == ""
+		return e.StatusCode == http.StatusNotFound && len(e.Messages) == 0 && e.Text == "" && !e.cut
 	case ErrUnauthorized:
 		return e.StatusCode == http.StatusUnauthorized
 	}
@@ -77,7 +97,7 @@ func (e *APIError) Is(target error) bool {
 	return false
 }
 
-// newAPIError reads an answer of 400 or above into an APIError.
+// newAPIError reads an answer that is no success into an APIError.
 func newAPIError(method, path string, status int, body []byte) *APIError {
 	apiErr := &APIError{
 		Method:     method,
@@ -111,8 +131,10 @@ func newAPIError(method, path string, status int, body []byte) *APIError {
 	return apiErr
 }
 
-// shorten cuts text longer than textShown characters to that many, followed by "...".
+// shorten puts text on one line and cuts one longer than textShown characters to that many,
+// followed by "...".
 func shorten(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
 	runes := []rune(text)
 	if len(runes) <= textShown {
 		return text

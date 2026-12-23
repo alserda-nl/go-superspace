@@ -18,8 +18,10 @@ type turns struct {
 	kept atomic.Bool
 	// refusals counts the tries in a row that got another 429; any other answer starts it again.
 	refusals atomic.Int32
-	// waited is how long those tries waited together, once there are any; only the holder of turn uses it.
+	// waited is how long those tries waited together, and last when the latest was refused; only
+	// the holder of turn uses them.
 	waited time.Duration
+	last   time.Time
 }
 
 func newTurns() *turns {
@@ -41,6 +43,19 @@ func (t *turns) wait(ctx context.Context) error {
 	return nil
 }
 
+// keep takes the turn for a request that got a 429 and returns what gives it back.
+func (t *turns) keep(ctx context.Context) (func(), error) {
+	if err := t.turn.take(ctx); err != nil {
+		return nil, err
+	}
+	t.kept.Store(true)
+
+	return func() {
+		t.kept.Store(false)
+		t.turn.release()
+	}, nil
+}
+
 // refused counts a try that got another 429 after wait; the caller holds the turn.
 func (t *turns) refused(wait time.Duration) {
 	if t.refusals.Add(1) == 1 {
@@ -48,6 +63,25 @@ func (t *turns) refused(wait time.Duration) {
 	}
 
 	t.waited += wait
+	t.last = time.Now()
+}
+
+// answered starts the count again: the API answered something other than a 429.
+func (t *turns) answered() {
+	t.refusals.Store(0)
+}
+
+// used returns how long the tries refused in a row have waited together; the caller holds the
+// turn. Refusals that ended longer than expiry ago count no more.
+func (t *turns) used(expiry time.Duration) time.Duration {
+	if t.refusals.Load() > 0 && time.Since(t.last) > expiry {
+		t.answered()
+	}
+	if t.refusals.Load() == 0 {
+		return 0
+	}
+
+	return t.waited
 }
 
 // ended is the error of a request whose context ended with cause before its turn came.
@@ -66,13 +100,13 @@ func newLock() lock {
 	return make(lock, 1)
 }
 
-// take holds the lock once it is free, or returns ctx's cause when ctx ends first.
+// take holds the lock once it is free, or returns why ctx ended when that comes first.
 func (l lock) take(ctx context.Context) error {
 	select {
 	case l <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return endOf(ctx)
 	}
 }
 

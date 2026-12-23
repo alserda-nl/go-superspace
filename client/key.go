@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,8 +12,14 @@ import (
 // hidden stands in for the key wherever it is printed, logged or encoded.
 const hidden = "(hidden)"
 
-// apiKey is the API key. Printing it with fmt, logging it with slog or encoding it as JSON hides it.
-type apiKey string
+// apiKey gives the API key. A function prints as an address where fmt or a dump reaches it without
+// asking its methods, as in an unexported field; the methods make fmt, slog and JSON show hidden.
+type apiKey func() string
+
+// keyOf returns key as an apiKey.
+func keyOf(key string) apiKey {
+	return func() string { return key }
+}
 
 // Format writes the stand-in for every fmt verb.
 func (apiKey) Format(state fmt.State, _ rune) {
@@ -24,11 +29,6 @@ func (apiKey) Format(state fmt.State, _ rune) {
 // MarshalJSON encodes the stand-in.
 func (apiKey) MarshalJSON() ([]byte, error) {
 	return json.Marshal(hidden)
-}
-
-// LogValue makes slog log the stand-in.
-func (apiKey) LogValue() slog.Value {
-	return slog.StringValue(hidden)
 }
 
 // keyTransport adds the key to the requests for the endpoint, and to no other.
@@ -45,7 +45,7 @@ func (k *keyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	signed := req.Clone(req.Context())
-	signed.Header.Set("Authorization", "Bearer "+string(k.key))
+	signed.Header.Set("Authorization", "Bearer "+k.key())
 
 	return k.next.RoundTrip(signed)
 }

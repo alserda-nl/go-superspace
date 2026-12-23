@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // New's defaults.
@@ -16,10 +18,8 @@ const (
 	defaultEndpoint   = "https://control.superspace.nl/api"
 	defaultMaxRetries = 3
 	defaultRetryWait  = 200 * time.Millisecond
-	// defaultRateLimitTimeout outlasts the window of 10 minutes the API counts requests in.
+	// defaultRateLimitTimeout outlasts the 10 minutes the API's documentation counts requests in.
 	defaultRateLimitTimeout = 11 * time.Minute
-	// headerTimeout is how long one attempt waits for the answer's headers.
-	headerTimeout = 60 * time.Second
 )
 
 // Client calls the Superspace DNS API. It is safe for concurrent use, and all its calls wait
@@ -34,6 +34,10 @@ type Client struct {
 	httpClient *http.Client
 	// endpoint is the API's address, without a trailing slash.
 	endpoint *url.URL
+	// key gives the API key, to keep it out of the errors.
+	key apiKey
+	// calls numbers the calls, for the log.
+	calls atomic.Int64
 }
 
 // Option changes how New makes a Client.
@@ -55,21 +59,22 @@ type config struct {
 
 // check refuses the settings New cannot use, but for the endpoint, which New reads itself.
 func (c *config) check() error {
-	if c.httpClient == nil {
+	switch {
+	case c.httpClient == nil:
 		return fmt.Errorf("%w: the HTTP client cannot be nil", ErrInvalidConfig)
-	}
-	if c.maxRetries < 0 || c.retryWait < 0 {
-		return fmt.Errorf("%w: retries %d and retry wait %s cannot be negative", ErrInvalidConfig, c.maxRetries, c.retryWait)
-	}
-	if c.rateLimitTimeout < 0 {
-		return fmt.Errorf("%w: a rate limit timeout of %s cannot be negative", ErrInvalidConfig, c.rateLimitTimeout)
+	case c.maxRetries < 0:
+		return fmt.Errorf("%w: the number of retries is %d, it cannot be negative", ErrInvalidConfig, c.maxRetries)
+	case c.retryWait < 0:
+		return fmt.Errorf("%w: the retry wait is %s, it cannot be negative", ErrInvalidConfig, c.retryWait)
+	case c.rateLimitTimeout < 0:
+		return fmt.Errorf("%w: the rate limit timeout is %s, it cannot be negative", ErrInvalidConfig, c.rateLimitTimeout)
 	}
 
 	return nil
 }
 
-// WithEndpoint sets the API's address, https://control.superspace.nl/api by default. A test
-// points it at the fake: WithEndpoint(fake.URL + "/api").
+// WithEndpoint sets the API's address with its path, https://control.superspace.nl/api by
+// default. A test points it at the fake: WithEndpoint(fake.URL + "/api").
 func WithEndpoint(endpoint string) Option {
 	return func(c *config) { c.endpoint = endpoint }
 }
@@ -80,20 +85,21 @@ func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *config) { c.httpClient = httpClient }
 }
 
-// WithLogger turns logging on: one line per attempt and one at Warn per wait after a 429, never
-// with a header or a body.
+// WithLogger turns logging on: a line per attempt, at Debug, or at Warn when it got no answer, a
+// 429 or a 5xx other than 501, and a line at Warn per wait after a 429. Never a header or a body.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
 
 // WithMaxRetries sets how often a call is tried again after a 500, 502, 503 or 504, 3 by default;
-// a POST is not. 0 sends every request once, a refused one too.
+// a POST is not. 0 turns off every retry, the one after a 429 included.
 func WithMaxRetries(maxRetries int) Option {
 	return func(c *config) { c.maxRetries = maxRetries }
 }
 
-// WithRetryWait sets the wait after a call's first 5xx, 200 milliseconds by default. It doubles per
-// retry up to 5 seconds, give or take 20 percent; a Retry-After of up to a minute replaces it.
+// WithRetryWait sets the wait after a call's first 5xx, 200 milliseconds by default; 0 tries again
+// at once. It doubles per retry up to 5 seconds, which a longer wait counts as, give or take 20
+// percent. A Retry-After of up to a minute replaces it.
 func WithRetryWait(wait time.Duration) Option {
 	return func(c *config) { c.retryWait = wait }
 }
@@ -104,8 +110,8 @@ func WithRateLimitTimeout(timeout time.Duration) Option {
 	return func(c *config) { c.rateLimitTimeout = timeout }
 }
 
-// New makes a Client that sends apiKey as a bearer token. An empty key or an option New cannot use
-// fails with ErrInvalidConfig, such as an http endpoint on another machine.
+// New makes a Client that sends apiKey as a bearer token. A key or an option New cannot use fails
+// with ErrInvalidConfig, such as an empty key or an http endpoint on another machine.
 func New(apiKey string, opts ...Option) (*Client, error) {
 	cfg := config{
 		endpoint:         defaultEndpoint,
@@ -118,10 +124,10 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 		opt(&cfg)
 	}
 
-	if apiKey == "" {
-		return nil, fmt.Errorf("%w: the API key is empty", ErrInvalidConfig)
+	if err := checkKey(apiKey); err != nil {
+		return nil, err
 	}
-	endpoint, err := parseAddress(strings.TrimSuffix(cfg.endpoint, "/"))
+	endpoint, err := parseEndpoint(strings.TrimRight(cfg.endpoint, "/"))
 	if err != nil {
 		return nil, err
 	}
@@ -129,13 +135,15 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 
+	key := keyOf(apiKey)
 	httpClient := *cfg.httpClient
-	httpClient.Transport = transports(apiKey, cfg, endpoint)
+	httpClient.Transport = transports(key, cfg, endpoint)
 	httpClient.CheckRedirect = redirectCheck(endpoint, cfg.httpClient.CheckRedirect)
 
 	client := &Client{
 		httpClient: &httpClient,
 		endpoint:   endpoint,
+		key:        key,
 	}
 	client.Zones = &ZonesArea{client: client}
 	client.Records = &RecordsArea{client: client}
@@ -143,12 +151,24 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 	return client, nil
 }
 
+// checkKey refuses a key that is empty or that a header cannot carry, without showing it.
+func checkKey(key string) error {
+	switch {
+	case key == "":
+		return fmt.Errorf("%w: the API key is empty", ErrInvalidConfig)
+	case strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
+		return fmt.Errorf("%w: the API key holds white space or a control character, such as a line break at its end", ErrInvalidConfig)
+	}
+
+	return nil
+}
+
 // transports builds the chain every request goes through: the key, the retries, the log, then the
 // transport that sends it.
-func transports(key string, cfg config, endpoint *url.URL) http.RoundTripper {
+func transports(key apiKey, cfg config, endpoint *url.URL) http.RoundTripper {
 	base := cfg.httpClient.Transport
 	if base == nil {
-		base = defaultTransport()
+		base = http.DefaultTransport
 	}
 
 	logged := base
@@ -162,7 +182,7 @@ func transports(key string, cfg config, endpoint *url.URL) http.RoundTripper {
 	return &keyTransport{
 		next:     newRetryTransport(logged, cfg),
 		endpoint: endpoint,
-		key:      apiKey(key),
+		key:      key,
 	}
 }
 
@@ -170,12 +190,17 @@ func transports(key string, cfg config, endpoint *url.URL) http.RoundTripper {
 // CheckRedirect of its own, the same as Go's default.
 const maxRedirects = 10
 
-// redirectCheck returns the Client's CheckRedirect: it refuses a redirect that would send a body to
-// another scheme or host, and leaves any other to callerCheck, or to Go's default when that is nil.
+// redirectCheck returns the Client's CheckRedirect. It refuses a redirect that changes the method,
+// as Go does to a write answered 301, 302 or 303, and one that leaves the endpoint, where the key
+// does not go. Any other is left to callerCheck, or to Go's default when that is nil.
 func redirectCheck(endpoint *url.URL, callerCheck func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if req.Body != nil && req.Body != http.NoBody && !onEndpoint(req.URL, endpoint) {
-			return fmt.Errorf("a %d would send the request's body to %s://%s, off the client's endpoint", req.Response.StatusCode, req.URL.Scheme, req.URL.Host)
+		status := req.Response.StatusCode
+		if req.Method != via[0].Method {
+			return fmt.Errorf("a %d to %s would turn the %s into a %s", status, req.URL.EscapedPath(), via[0].Method, req.Method)
+		}
+		if !onEndpoint(req.URL, endpoint) {
+			return fmt.Errorf("a %d would send the request to %s://%s, off the client's endpoint", status, req.URL.Scheme, req.URL.Host)
 		}
 		if callerCheck != nil {
 			return callerCheck(req, via)
@@ -201,36 +226,24 @@ func newRetryTransport(next http.RoundTripper, cfg config) *retryTransport {
 	}
 }
 
-// defaultTransport returns a copy of http.DefaultTransport whose attempts wait at most
-// headerTimeout for the answer's headers, or http.DefaultTransport when it is of another kind.
-func defaultTransport() http.RoundTripper {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return http.DefaultTransport
-	}
-
-	transport = transport.Clone()
-	transport.ResponseHeaderTimeout = headerTimeout
-
-	return transport
-}
-
-// parseAddress returns the endpoint parsed when it is https, or http to this machine, without a
+// parseEndpoint returns the endpoint parsed when it is https, or http to this machine, without a
 // user or a query, and fails with ErrInvalidConfig otherwise.
-func parseAddress(address string) (*url.URL, error) {
+func parseEndpoint(address string) (*url.URL, error) {
 	parsed, err := url.Parse(address)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the endpoint is not an address: %w", ErrInvalidConfig, withoutURL(err))
+		// The parser's own text quotes part of the address, which can hold a password.
+		return nil, fmt.Errorf("%w: the endpoint is not an address", ErrInvalidConfig)
 	}
 
 	shown := schemeHostAndPath(parsed)
-	if parsed.User != nil {
+	switch {
+	case parsed.User != nil:
 		return nil, fmt.Errorf("%w: the endpoint %q holds a user or password; give the key to New instead", ErrInvalidConfig, shown)
-	}
-	if (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.RawQuery != "" {
-		return nil, fmt.Errorf("%w: the endpoint %q is not an http or https address without a query", ErrInvalidConfig, shown)
-	}
-	if parsed.Scheme == "http" && !isLoopback(parsed.Hostname()) {
+	case parsed.RawQuery != "":
+		return nil, fmt.Errorf("%w: the endpoint %q was given with a query; leave the query out", ErrInvalidConfig, shown)
+	case (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":"):
+		return nil, fmt.Errorf("%w: the endpoint %q needs https://, a host and no empty port, as in %s", ErrInvalidConfig, shown, defaultEndpoint)
+	case parsed.Scheme == "http" && !isLoopback(parsed.Hostname()):
 		return nil, fmt.Errorf("%w: the endpoint %q would send the key unencrypted; http is for this machine only", ErrInvalidConfig, shown)
 	}
 

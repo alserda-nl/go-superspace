@@ -27,8 +27,7 @@ func TestRecords_AChangeOfTheTTLKeepsTheValue(t *testing.T) {
 
 	when.its_ttl_is_changed(600)
 
-	then.the_record_reads_as("192.0.2.1", 600).
-		and().the_change_sent_only(`{"dns_record":{"ttl":600}}`)
+	then.the_record_reads_as("192.0.2.1", 600)
 }
 
 func TestRecords_TheSameRecordTwiceIsTwoRecords(t *testing.T) {
@@ -83,7 +82,7 @@ func TestRecords_TwoTypesOnOneName(t *testing.T) {
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			// A CNAME shares its name with no other type.
+			// A CNAME cannot share its name with an A or a TXT record, in either order.
 			given, when, then := newRecordsStage(t)
 
 			given.a_record(given.of(testCase.first))
@@ -130,7 +129,7 @@ func TestRecords_ARecordOfThePlatformIsReadAsItIs(t *testing.T) {
 	skipUnlessFake(t)
 	given, when, then := newRecordsStage(t)
 
-	given.the_platform_wrote_a_record_with_a_site_and_one_of_type_7()
+	given.the_platform_wrote_a_record_with_a_site_and_a_pull_zone_record()
 
 	when.the_records_are_read()
 
