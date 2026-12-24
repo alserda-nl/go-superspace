@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -104,8 +105,9 @@ func TestLogging_ALinePerAttemptAndNeverTheKey(t *testing.T) {
 
 	when.the_zone_is_read()
 
-	path := "method=GET path=/api/dns_zones/" + given.target.zone.ID
-	then.the_log_has_a_line_per_attempt(path+" attempt=1", path+" attempt=2").
+	const attemptLine = "method=GET path=/api/dns_zones/%s attempt=%d"
+	zoneID := given.target.zone.ID
+	then.the_log_has_a_line_per_attempt(fmt.Sprintf(attemptLine, zoneID, 1), fmt.Sprintf(attemptLine, zoneID, 2)).
 		and().the_log_has_a_line_per_attempt("status=503", "status=200").
 		and().the_log_never_has_the_key()
 }

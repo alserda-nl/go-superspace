@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -49,7 +49,7 @@ var runLabel = sync.OnceValue(func() string { //nolint:gochecknoglobals // one l
 	random := make([]byte, 3)
 	_, _ = rand.Read(random)
 
-	return "t-" + hex.EncodeToString(random)
+	return fmt.Sprintf("t-%x", random)
 })
 
 // realTarget looks the test zone up once for the whole run.
@@ -231,8 +231,10 @@ func newStage(t *testing.T) *stage {
 	} else {
 		fake := fakesuperspace.New(t)
 		seedMarked(fake, fakeZone)
+		endpoint, err := url.JoinPath(fake.URL, "api")
+		s.require.NoError(err)
 		s.target = target{
-			endpoint: fake.URL + "/api",
+			endpoint: endpoint,
 			label:    runLabel(),
 			fake:     fake,
 		}
@@ -243,6 +245,7 @@ func newStage(t *testing.T) *stage {
 		s.target.zone = zone
 		s.mark = len(fake.Requests())
 	}
+
 	t.Cleanup(s.tidy)
 
 	return s
@@ -257,7 +260,7 @@ func (s *stage) newClient(key string, opts ...client.Option) *client.Client {
 
 // name returns a name in the zone that holds the run's label.
 func (s *stage) name(prefix string) string {
-	return prefix + "." + s.target.label
+	return fmt.Sprintf("%s.%s", prefix, s.target.label)
 }
 
 func (s *stage) track(recordID string) {
@@ -338,7 +341,7 @@ func (s *stage) tidy() {
 func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	request, err := http.NewRequestWithContext(s.t.Context(), method, s.target.endpoint+path, strings.NewReader(body))
 	s.require.NoError(err)
-	request.Header.Set("Authorization", "Bearer "+s.target.key())
+	request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", s.target.key()))
 	request.Header.Set("Content-Type", "application/json")
 	// Without it the API's 404 for an unknown path carries no JSON.
 	request.Header.Set("Accept", "application/json")

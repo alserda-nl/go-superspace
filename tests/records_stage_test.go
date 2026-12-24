@@ -173,6 +173,7 @@ func (s *recordsStage) ten_records_are_created_at_once() *recordsStage {
 		if err != nil {
 			return err
 		}
+
 		s.records[number] = *created
 		return nil
 	})

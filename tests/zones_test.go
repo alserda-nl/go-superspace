@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -9,12 +10,12 @@ func TestZones_AZoneIsFoundByNameInAnySpelling(t *testing.T) {
 	// Capitals and a dot at the end do not matter.
 	given, when, then := newZonesStage(t)
 
-	when.the_zone_is_looked_up(strings.ToUpper(given.target.zone.Name) + ".")
+	when.the_zone_is_looked_up(fmt.Sprintf("%s.", strings.ToUpper(given.target.zone.Name)))
 
 	then.the_zone_is_found()
 
 	// A name without a zone.
-	when.the_zone_is_looked_up(given.name("no-zone") + "." + given.target.zone.Name)
+	when.the_zone_is_looked_up(fmt.Sprintf("%s.%s", given.name("no-zone"), given.target.zone.Name))
 
 	then.no_zone_is_found()
 }

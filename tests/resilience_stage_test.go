@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 
@@ -63,8 +65,8 @@ func (s *resilienceStage) an_unknown_path_is_asked_for() *resilienceStage {
 }
 
 func (s *resilienceStage) a_record_is_sent_without_its_wrapper() *resilienceStage {
-	body := `{"record_type":3,"name":"` + s.name("raw") + `","value":"text","ttl":300}`
-	s.status, s.answered = s.raw(http.MethodPost, "/dns_zones/"+s.target.zone.ID+"/records", body)
+	body := fmt.Sprintf(`{"record_type":3,"name":"%s","value":"text","ttl":300}`, s.name("raw"))
+	s.status, s.answered = s.raw(http.MethodPost, path.Join("/dns_zones", s.target.zone.ID, "records"), body)
 	return s
 }
 

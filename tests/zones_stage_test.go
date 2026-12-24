@@ -1,8 +1,8 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
-	"strconv"
 	"testing"
 
 	"github.com/alserda-nl/go-superspace/client"
@@ -31,7 +31,7 @@ func (s *zonesStage) a_second_zone_of_the_same_name() *zonesStage {
 
 func (s *zonesStage) n_more_zones(count int) *zonesStage {
 	for number := range count {
-		s.target.fake.SeedZone("zone-" + strconv.Itoa(number) + ".example.org")
+		s.target.fake.SeedZone(fmt.Sprintf("zone-%d.example.org", number))
 	}
 
 	return s
