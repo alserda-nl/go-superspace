@@ -11,6 +11,7 @@ import (
 	"github.com/alserda-nl/go-superspace/models"
 )
 
+// What the calls for zones ask for.
 const (
 	// zonesKey is both the path of the zones and the member of the list's answer.
 	zonesKey = "dns_zones"

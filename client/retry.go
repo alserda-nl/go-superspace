@@ -105,6 +105,7 @@ func (r *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err := sleepBefore(again, wait, response.StatusCode); err != nil {
 			return nil, err
 		}
+
 		s.req = again
 	}
 }
@@ -184,7 +185,9 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 
 		return nil, err
 	}
+
 	callOf(s.req).reached = response.StatusCode != http.StatusTooManyRequests
+
 	if response.Body == nil {
 		response.Body = http.NoBody
 	}
@@ -192,7 +195,9 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 		ReadCloser: response.Body,
 		ctx:        ctx,
 		cancel:     cancel,
-		cutOff:     func() { r.log(s.req, "superspace answer cut off", slog.Duration("after", attemptTimeout)) },
+		cutOff: func() {
+			r.log(s.req, "superspace answer cut off", slog.Duration("after", attemptTimeout))
+		},
 	}
 
 	s.status = response.StatusCode

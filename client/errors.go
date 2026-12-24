@@ -70,10 +70,11 @@ func (e *APIError) Error() string {
 			parts++
 		}
 	}
+
 	// The API's two 404s say no more than their status, so the text says which one this is.
 	switch {
 	case e.Is(ErrNotFound):
-		text += ": the API does not know an ID in this path, or the endpoint is wrong"
+		text = fmt.Sprintf("%s: the API does not know an ID in this path, or the endpoint is wrong", text)
 	case e.StatusCode == http.StatusNotFound && parts == 0 && len(e.Messages) > 0:
 		text = fmt.Sprintf("%s: the API does not know this path; check the endpoint, %s by default", text, defaultEndpoint)
 	}
@@ -89,6 +90,7 @@ func (e *APIError) Error() string {
 	if e.note != "" {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
+
 	// A 4xx and a 501 refuse a create; any other status leaves open whether the API stored it.
 	refused := (e.StatusCode >= http.StatusBadRequest && e.StatusCode < http.StatusInternalServerError) || e.StatusCode == http.StatusNotImplemented
 	if e.Method == http.MethodPost && !refused {
@@ -124,6 +126,7 @@ func newAPIError(method, path string, status int, body []byte, hide func(string)
 		Error  string   `json:"error"`
 		Code   string   `json:"code"`
 	}
+
 	// A body that is not JSON, or has another shape, leaves what it does not hold empty.
 	_ = json.Unmarshal(body, &answered)
 

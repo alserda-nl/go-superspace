@@ -20,8 +20,6 @@ const (
 	defaultRetryWait  = 200 * time.Millisecond
 	// defaultRateLimitTimeout outlasts the 10 minutes the API's documentation counts requests in.
 	defaultRateLimitTimeout = 11 * time.Minute
-	// pingAfter is how long an HTTP/2 connection may be silent before the client checks it.
-	pingAfter = 15 * time.Second
 )
 
 // Client calls the Superspace DNS API. It is safe for concurrent use, and all its calls wait
@@ -228,6 +226,9 @@ func newRetryTransport(next http.RoundTripper, cfg config) *retryTransport {
 		randFloat:        rand.Float64,
 	}
 }
+
+// pingAfter is how long an HTTP/2 connection may be silent before the client checks it.
+const pingAfter = 15 * time.Second
 
 // pinging returns a copy of base that checks a silent HTTP/2 connection with a ping, as Go goes on
 // sending over one that died. It returns base itself when that is no *http.Transport.

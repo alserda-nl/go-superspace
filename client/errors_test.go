@@ -179,12 +179,12 @@ func TestAPIError_SaysHowManyAttempts(t *testing.T) {
 func TestAPIError_ShowsThreeHundredCharactersOfAPageOnOneLine(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, "<html>\n<body>\n"+strings.Repeat("é", 400))
+		_, _ = fmt.Fprintf(w, "<html>\n<body>\n%s", strings.Repeat("é", 400))
 	}, WithMaxRetries(0))
 
 	_, err := client.Zones.Get(t.Context(), "z")
 
-	assert.EqualError(t, err, "superspace: GET /api/dns_zones/z: 502 Bad Gateway: <html> <body> "+strings.Repeat("é", 286)+"...")
+	assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones/z: 502 Bad Gateway: <html> <body> %s...", strings.Repeat("é", 286)))
 }
 
 func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {

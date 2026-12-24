@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -30,7 +31,9 @@ func newServerClient(t *testing.T, handler http.HandlerFunc, opts ...Option) *Cl
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
-	client, err := New(testKey, append([]Option{WithEndpoint(server.URL + "/api")}, opts...)...)
+	endpoint, err := url.JoinPath(server.URL, "api")
+	require.NoError(t, err)
+	client, err := New(testKey, append([]Option{WithEndpoint(endpoint)}, opts...)...)
 	require.NoError(t, err)
 
 	return client
@@ -61,17 +64,17 @@ func TestNew_RefusesWhatItCannotUse(t *testing.T) {
 		},
 		{
 			name:     "a key with a line break at its end",
-			key:      testKey + "\n",
+			key:      fmt.Sprintf("%s\n", testKey),
 			expected: "the API key holds white space or a control character",
 		},
 		{
 			name:     "a key with a control character that is no white space",
-			key:      testKey + "\x00",
+			key:      fmt.Sprintf("%s\x00", testKey),
 			expected: "the API key holds white space or a control character",
 		},
 		{
 			name:     "a key with a space in it",
-			key:      testKey + " " + testKey,
+			key:      fmt.Sprintf("%s %s", testKey, testKey),
 			expected: "the API key holds white space or a control character",
 		},
 		{
@@ -288,7 +291,7 @@ func TestNew_TheKeyDoesNotPrint(t *testing.T) {
 	assert.NotContains(t, printed+output.String()+string(encoded), testKey)
 	assert.Equal(t, 2, strings.Count(output.String(), hidden), "slog shows the stand-in, as text and as JSON")
 	assert.Equal(t, hidden, fmt.Sprint(keyOf(testKey)))
-	assert.JSONEq(t, `"`+hidden+`"`, string(encoded))
+	assert.JSONEq(t, fmt.Sprintf("%q", hidden), string(encoded))
 }
 
 func TestKeyTransport_SendsACopyWithTheKeyToTheEndpointOnly(t *testing.T) {
@@ -300,7 +303,7 @@ func TestKeyTransport_SendsACopyWithTheKeyToTheEndpointOnly(t *testing.T) {
 		{
 			name:     "the endpoint, its host in other capitals",
 			address:  "https://API.example.com/api/dns_zones",
-			expected: "Bearer " + testKey,
+			expected: fmt.Sprintf("Bearer %s", testKey),
 		},
 		{
 			name:    "another host",
@@ -348,7 +351,7 @@ func TestCall_SendsTheKeyAsABearerToken(t *testing.T) {
 	_, err := client.Zones.List(t.Context())
 
 	require.NoError(t, err)
-	assert.Equal(t, "Bearer "+testKey, sent)
+	assert.Equal(t, fmt.Sprintf("Bearer %s", testKey), sent)
 }
 
 func TestCall_SendsTheHeadersOfJSON(t *testing.T) {
@@ -473,13 +476,15 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 				assert.Equal(t, testCase.status, apiErr.StatusCode)
 				assert.Equal(t, 1, apiErr.Attempts)
 			}
+
 			require.Len(t, next.requests, testCase.expectedRequests)
 			for i, request := range next.requests {
 				assert.Equal(t, testCase.method, request.Method, "request %d", i+1)
-				assert.Equal(t, "Bearer "+testKey, request.Header.Get("Authorization"), "request %d", i+1)
+				assert.Equal(t, fmt.Sprintf("Bearer %s", testKey), request.Header.Get("Authorization"), "request %d", i+1)
 			}
+
 			if body != nil {
-				assert.Equal(t, strings.Repeat(`{"ttl":600}`+"\n", testCase.expectedRequests), strings.Join(next.bodies, "\n")+"\n")
+				assert.Equal(t, slices.Repeat([]string{`{"ttl":600}`}, testCase.expectedRequests), next.bodies)
 			}
 		})
 	}
@@ -503,8 +508,10 @@ func TestWithHTTPClient_KeepsTheCallersRedirectCheck(t *testing.T) {
 		stubResponse(http.StatusFound, http.Header{"Location": {"/api/v2/dns_zones/z"}}, ""),
 	}}
 	given := &http.Client{
-		Transport:     next,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return refused },
+		Transport: next,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return refused
+		},
 	}
 	client, err := New(testKey, WithEndpoint("https://api.example.com/api"), WithHTTPClient(given))
 	require.NoError(t, err)
@@ -571,6 +578,7 @@ func TestWithHTTPClient_ARedirectCheckThatAllowsDoesNotReplaceTheClients(t *test
 			} else {
 				require.ErrorContains(t, err, testCase.expected)
 			}
+
 			assert.Len(t, next.requests, testCase.expectedRequests)
 			require.Len(t, asked, testCase.expectedAsked)
 			for _, via := range asked {
@@ -665,6 +673,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 		_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 		return err
 	}
+
 	cases := []struct {
 		name     string
 		answer   string
@@ -807,6 +816,8 @@ func TestCall_ATransportsAnswerWithoutABodyIsAnEmptyOne(t *testing.T) {
 
 func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 	padding := strings.Repeat("0123456789\n", 40)
+	// The same on one line, for inside a JSON string; the answers that hold it break their line early.
+	padded := strings.ReplaceAll(padding, "\n", " ")
 	cases := []struct {
 		name     string
 		answer   string
@@ -824,7 +835,7 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 		},
 		{
 			name:   "an answer without its member",
-			answer: `{"padding":"` + strings.ReplaceAll(padding, "\n", " ") + "\"\n}",
+			answer: fmt.Sprintf("{\n\"padding\":%q}", padded),
 			call: func(t *testing.T, client *Client) error {
 				_, err := client.Zones.Get(t.Context(), "z")
 				return err
@@ -833,7 +844,7 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 		},
 		{
 			name:   "a member without a field it must hold",
-			answer: `{"dns_zone":{"padding":"` + strings.ReplaceAll(padding, "\n", " ") + "\"\n}}",
+			answer: fmt.Sprintf("{\"dns_zone\":{\n\"padding\":%q}}", padded),
 			call: func(t *testing.T, client *Client) error {
 				_, err := client.Zones.Get(t.Context(), "z")
 				return err
@@ -842,7 +853,7 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 		},
 		{
 			name:   "a member with a field of another kind",
-			answer: `{"dns_record":{"id":"r","ttl":"300","padding":"` + strings.ReplaceAll(padding, "\n", " ") + "\"\n}}",
+			answer: fmt.Sprintf("{\"dns_record\":{\n\"id\":\"r\",\"ttl\":\"300\",\"padding\":%q}}", padded),
 			call: func(t *testing.T, client *Client) error {
 				_, err := client.Records.Get(t.Context(), "z", "r")
 				return err
@@ -1133,14 +1144,17 @@ func TestCall_AnAttemptThatTakesLongerThanAMinuteFails(t *testing.T) {
 		failure func(ctx context.Context) error
 	}{
 		{
-			name:    "as over HTTP/2",
-			failure: func(ctx context.Context) error { return ctx.Err() },
+			name: "as over HTTP/2",
+			failure: func(ctx context.Context) error {
+				return ctx.Err()
+			},
 		},
 		{
 			name:    "as over HTTP/1",
 			failure: context.Cause,
 		},
 	}
+
 	cases := []struct {
 		name        string
 		answer      func(req *http.Request, failure func(ctx context.Context) error) (*http.Response, error)
@@ -1171,7 +1185,7 @@ func TestCall_AnAttemptThatTakesLongerThanAMinuteFails(t *testing.T) {
 
 	for _, testCase := range cases {
 		for _, how := range failures {
-			t.Run(testCase.name+", "+how.name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, %s", testCase.name, how.name), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					var output bytes.Buffer
 					client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -1201,22 +1215,22 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 		{
 			name:   "a 500 with a text",
 			status: http.StatusInternalServerError,
-			body:   "Authorization: Bearer " + testKey + ", again " + testKey,
+			body:   fmt.Sprintf("Authorization: Bearer %s, again %s", testKey, testKey),
 		},
 		{
 			name:   "a 422 with texts",
 			status: http.StatusUnprocessableEntity,
-			body:   `{"errors":["no access for ` + testKey + `","` + testKey + `"],"code":"` + testKey + `"}`,
+			body:   fmt.Sprintf(`{"errors":["no access for %s","%s"],"code":"%s"}`, testKey, testKey, testKey),
 		},
 		{
 			name:   "a 200 that is not JSON",
 			status: http.StatusOK,
-			body:   "Authorization: Bearer " + testKey + ", again " + testKey,
+			body:   fmt.Sprintf("Authorization: Bearer %s, again %s", testKey, testKey),
 		},
 		{
 			name:   "a 200 without its object",
 			status: http.StatusOK,
-			body:   `{"headers":"Bearer ` + testKey + `","more":"` + testKey + `"}`,
+			body:   fmt.Sprintf(`{"headers":"Bearer %s","more":"%s"}`, testKey, testKey),
 		},
 	}
 
@@ -1266,7 +1280,9 @@ func TestCall_AKeyWithItsSlashesEscapedDoesNotGetInTheError(t *testing.T) {
 				_, _ = io.WriteString(w, testCase.body)
 			}))
 			t.Cleanup(server.Close)
-			client, err := New(key, WithEndpoint(server.URL+"/api"))
+			endpoint, err := url.JoinPath(server.URL, "api")
+			require.NoError(t, err)
+			client, err := New(key, WithEndpoint(endpoint))
 			require.NoError(t, err)
 
 			_, err = client.Zones.Get(t.Context(), "z")
@@ -1279,13 +1295,13 @@ func TestCall_AKeyWithItsSlashesEscapedDoesNotGetInTheError(t *testing.T) {
 
 func TestCall_AnAnswersDataThatHoldsTheKeysTextComesBackAsItIs(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"dns_zone":{"id":"z","name":"`+testKey+`.example.com","records":[]}}`)
+		_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","name":"%s.example.com","records":[]}}`, testKey)
 	})
 
 	actual, err := client.Zones.Get(t.Context(), "z")
 
 	require.NoError(t, err)
-	assert.Equal(t, testKey+".example.com", actual.Name)
+	assert.Equal(t, fmt.Sprintf("%s.example.com", testKey), actual.Name)
 }
 
 func TestCall_AnIDThatCannotBeSentSendsNothing(t *testing.T) {

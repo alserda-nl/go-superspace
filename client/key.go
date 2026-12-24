@@ -18,7 +18,9 @@ type apiKey func() string
 
 // keyOf returns key as an apiKey.
 func keyOf(key string) apiKey {
-	return func() string { return key }
+	return func() string {
+		return key
+	}
 }
 
 // Format writes hidden for every fmt verb.
@@ -45,7 +47,7 @@ func (k *keyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	signed := req.Clone(req.Context())
-	signed.Header.Set("Authorization", "Bearer "+k.key())
+	signed.Header.Set("Authorization", fmt.Sprintf("Bearer %s", k.key()))
 
 	return k.next.RoundTrip(signed)
 }

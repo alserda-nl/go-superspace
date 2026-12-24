@@ -657,6 +657,7 @@ func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
 			},
 		},
 	}
+
 	// Go fails a request whose context ended with the context's error over HTTP/2, and with the
 	// cause over HTTP/1.
 	failures := []struct {
@@ -664,8 +665,10 @@ func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
 		failure func(ctx context.Context) error
 	}{
 		{
-			name:    "as over HTTP/2",
-			failure: func(ctx context.Context) error { return ctx.Err() },
+			name: "as over HTTP/2",
+			failure: func(ctx context.Context) error {
+				return ctx.Err()
+			},
 		},
 		{
 			name:    "as over HTTP/1",
@@ -675,7 +678,7 @@ func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
 
 	for _, testCase := range causes {
 		for _, how := range failures {
-			t.Run(testCase.name+", "+how.name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, %s", testCase.name, how.name), func(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					cancel(testCase.cause)
@@ -687,7 +690,7 @@ func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
 
 				require.ErrorIs(t, err, context.Canceled)
 				require.ErrorIs(t, err, testCase.cause)
-				assert.True(t, strings.HasSuffix(err.Error(), "; "+maybeStored), "the error should end with the advice: %s", err)
+				assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", maybeStored)), "the error should end with the advice: %s", err)
 			})
 		}
 	}
@@ -701,7 +704,7 @@ func TestCall_ACreateAnsweredARedirectThatCannotBeReadSaysTheRecordMayBeStored(t
 	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 	require.ErrorContains(t, err, "failed to parse Location header")
-	assert.True(t, strings.HasSuffix(err.Error(), "; "+maybeStored), "the error should end with the advice: %s", err)
+	assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", maybeStored)), "the error should end with the advice: %s", err)
 }
 
 func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testing.T) {
@@ -743,7 +746,11 @@ func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testin
 
 func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {
 	client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: io.ErrUnexpectedEOF}
+		return nil, &url.Error{
+			Op:  "Post",
+			URL: req.URL.String(),
+			Err: io.ErrUnexpectedEOF,
+		}
 	}))
 
 	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})

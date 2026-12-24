@@ -34,7 +34,7 @@ func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 // callFor sends a call and returns the answer's member name, which must hold each of the required
 // fields; when the member is a list, each of its entries must.
 func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, body any, name string, required ...string) (T, error) {
-	var member, none T
+	var none T
 
 	got, err := c.call(ctx, method, segments, query, body)
 	if err != nil {
@@ -45,6 +45,8 @@ func callFor[T any](ctx context.Context, c *Client, method string, segments []st
 	if err != nil {
 		return none, err
 	}
+
+	var member T
 	if err := json.Unmarshal(raw, &member); err != nil {
 		return none, got.errorf("decoding %s: %w: %s", name, err, got.shown(raw))
 	}
@@ -84,16 +86,13 @@ func (c *Client) call(ctx context.Context, method string, segments []string, que
 	return c.exchange(ctx, method, address, content)
 }
 
-// answer is what a request got back: its status, its headers and its body, read whole.
+// answer is what a request got back, read whole.
 type answer struct {
 	// method and path are the request's, for an error about its answer.
 	method, path string
-	// status is the answer's HTTP status.
-	status int
-	// header holds the answer's headers.
-	header http.Header
-	// body is the answer's body.
-	body []byte
+	status       int
+	header       http.Header
+	body         []byte
 	// hide takes the key out of a text.
 	hide func(string) string
 }
@@ -111,7 +110,7 @@ func (a *answer) describe() string {
 // errorf returns an error about an answer that is a success, led by its request as every error of
 // a call is. The API answered a create with a success, so its record is most likely stored.
 func (a *answer) errorf(format string, args ...any) error {
-	err := fmt.Errorf("superspace: %s %s: "+format, append([]any{a.method, a.path}, args...)...)
+	err := fmt.Errorf("superspace: %s %s: %w", a.method, a.path, fmt.Errorf(format, args...))
 	if a.method == http.MethodPost {
 		return fmt.Errorf("%w; %s", err, maybeStored)
 	}
@@ -143,12 +142,13 @@ func (a *answer) member(name string, required []string) (json.RawMessage, error)
 		return nil, a.errorf("%s holds no %s: %s", a.describe(), name, a.shown(a.body))
 	}
 
-	subject := "the " + name
 	var entries []json.RawMessage
 	isList := json.Unmarshal(raw, &entries) == nil
 	if !isList {
 		entries = []json.RawMessage{raw}
 	}
+
+	subject := fmt.Sprintf("the %s", name)
 	for i, entry := range entries {
 		if isList {
 			subject = fmt.Sprintf("entry %d of the %s", i+1, name)
@@ -175,11 +175,12 @@ func blank(value json.RawMessage) bool {
 // callKey carries a call's callInfo in the context of its requests.
 type callKey struct{}
 
-// callInfo is what the requests of one call share: its number, for the log, and what the
-// retries add to its error.
+// callInfo is what the requests of one call share.
 type callInfo struct {
+	// number ties the lines of one call together in the log.
 	number int64
-	note   string
+	// note is what the retries add to the call's error: why they stopped.
+	note string
 	// reached says the last attempt can have reached the API and got no 429, which refuses it.
 	reached bool
 }
@@ -218,28 +219,17 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		if response == nil {
-			err = fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
-			// Nothing says the API did not carry out a create that reached it.
-			if method == http.MethodPost && info.reached {
-				err = fmt.Errorf("%w; %s", err, maybeStored)
-			}
-
-			return nil, err
-		}
-
-		// Go gives the answer that asked for a redirect it did not follow, its body closed.
-		return nil, &APIError{
-			Method:     method,
-			Path:       path,
-			StatusCode: response.StatusCode,
-			Attempts:   attemptOf(response.Request),
-			cause:      withoutURL(err),
-		}
+		return nil, unanswered(method, path, info, response, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	got := &answer{method: method, path: path, status: response.StatusCode, header: response.Header, hide: c.hide}
+	got := &answer{
+		method: method,
+		path:   path,
+		status: response.StatusCode,
+		header: response.Header,
+		hide:   c.hide,
+	}
 	var readErr error
 	if got.body, readErr = readAnswer(response.Body); readErr != nil {
 		readErr = fmt.Errorf("reading %s: %w", got.describe(), readErr)
@@ -258,6 +248,29 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 	}
 
 	return got, nil
+}
+
+// unanswered is the error of a call that Go gave no answer to read for: Go's own error, or an
+// *APIError for the answer that asked for a redirect the client did not follow.
+func unanswered(method, path string, info *callInfo, response *http.Response, err error) error {
+	if response != nil {
+		// Go gives the answer that asked for the redirect, its body closed.
+		return &APIError{
+			Method:     method,
+			Path:       path,
+			StatusCode: response.StatusCode,
+			Attempts:   attemptOf(response.Request),
+			cause:      withoutURL(err),
+		}
+	}
+
+	err = fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
+	// Nothing says the API did not carry out a create that reached it.
+	if method == http.MethodPost && info.reached {
+		return fmt.Errorf("%w; %s", err, maybeStored)
+	}
+
+	return err
 }
 
 // hide takes the key out of text that goes into an error, also as JSON can write its slashes.

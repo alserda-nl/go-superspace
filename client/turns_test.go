@@ -615,10 +615,12 @@ func readDuringAWait(t *testing.T, client *Client, limited string, limit context
 				delay += 200 * time.Millisecond
 			}
 			time.Sleep(delay)
+
 			ctx := t.Context()
 			if path == limited {
 				ctx = limit
 			}
+
 			err := callOne(ctx, client, path)
 
 			mu.Lock()
@@ -683,8 +685,11 @@ func (a *clockedAPI) restart() {
 
 // refusal is a 429 with a made-up text.
 func refusal() *http.Response {
-	return stubResponse(http.StatusTooManyRequests, http.Header{"Content-Type": {"application/json"}},
-		`{"errors": ["Rate limit exceeded"]}`)
+	return stubResponse(
+		http.StatusTooManyRequests,
+		http.Header{"Content-Type": {"application/json"}},
+		`{"errors": ["Rate limit exceeded"]}`,
+	)
 }
 
 // refuses answers path with a 429 the first times and everything else with a 200.

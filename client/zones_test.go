@@ -127,6 +127,7 @@ func TestZonesByName_TakesTheWholeName(t *testing.T) {
 				assert.EqualError(t, err, testCase.expected)
 				return
 			}
+
 			require.NoError(t, err)
 			assert.Equal(t, testCase.expectedID, actual.ID)
 		})
