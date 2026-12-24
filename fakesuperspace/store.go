@@ -91,6 +91,7 @@ func (z *zone) holdsAddress(name *string) bool {
 // The order of the texts is the fake's own rule: the record type's first, then the TTL's, the value's and any other.
 func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	added := &storedRecord{Name: storedName(z.Name, sent["name"])}
+	// The API's TTL for a record created without one.
 	added.TTL = 14400
 
 	// A create checks every field its type needs, so one that is not sent counts as sent empty.
@@ -125,6 +126,7 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 }
 
 // storedName returns the name as the API stores it in the zone, or nil without one.
+// Cutting the zone's name only when it is written in the same capitals, and only once, are the fake's own rules.
 func storedName(zoneName string, sent any) *string {
 	name, ok := sent.(string)
 	if !ok {

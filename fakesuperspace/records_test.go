@@ -1150,3 +1150,38 @@ func TestFake_KeepsTheRequestsItGot(t *testing.T) {
 	assert.Equal(t, recordsPath(zone.ID), actual[2].Path)
 	assert.Equal(t, []byte(`{}`), actual[2].Body)
 }
+
+func TestFake_A202HasAContentType(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	record := seedAddress(fake, zone.ID)
+	address := recordPath(zone.ID, record.ID)
+
+	changed, changeBody := call(t, fake, http.MethodPatch, address, fakesuperspace.APIKey, `{"dns_record":{"ttl":600}}`)
+	deleted, deleteBody := call(t, fake, http.MethodDelete, address, fakesuperspace.APIKey, "")
+
+	assert.Equal(t, "application/json; charset=utf-8", changed.Header.Get("Content-Type"))
+	assert.Equal(t, "application/json; charset=utf-8", deleted.Header.Get("Content-Type"))
+	assert.Empty(t, changeBody)
+	assert.Empty(t, deleteBody)
+}
+
+func TestFake_ASeededRecordWithoutACommentHasANullOne(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	record := seedAddress(fake, zone.ID)
+
+	actual, ok := read(t, fake, recordPath(zone.ID, record.ID))["dns_record"].(map[string]any)
+
+	require.True(t, ok)
+	require.Contains(t, actual, "comment")
+	assert.Nil(t, actual["comment"])
+}
+
+func TestFake_Endpoint(t *testing.T) {
+	fake := fakesuperspace.New(t)
+
+	actual := fake.Endpoint()
+
+	assert.Equal(t, fake.URL+"/api", actual)
+}

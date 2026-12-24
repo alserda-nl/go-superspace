@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -231,10 +230,8 @@ func newStage(t *testing.T) *stage {
 	} else {
 		fake := fakesuperspace.New(t)
 		seedMarked(fake, fakeZone)
-		endpoint, err := url.JoinPath(fake.URL, "api")
-		s.require.NoError(err)
 		s.target = target{
-			endpoint: endpoint,
+			endpoint: fake.Endpoint(),
 			label:    runLabel(),
 			fake:     fake,
 		}

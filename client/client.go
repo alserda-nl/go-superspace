@@ -74,7 +74,7 @@ func (c *config) check() error {
 }
 
 // WithEndpoint sets the API's address with its path, https://control.superspace.nl/api by
-// default. A test points it at the fake: WithEndpoint(fake.URL + "/api").
+// default. A test points it at the fake: WithEndpoint(fake.Endpoint()).
 func WithEndpoint(endpoint string) Option {
 	return func(c *config) { c.endpoint = endpoint }
 }

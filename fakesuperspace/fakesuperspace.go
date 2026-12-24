@@ -1,4 +1,5 @@
 // Package fakesuperspace is an in-memory Superspace DNS API for tests.
+// It serves the calls that package client makes; every other path or method gets the answer of an unknown path.
 // It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it. Where the API's answer
 // is not known the fake follows a rule of its own, marked as such in the code.
 package fakesuperspace
@@ -34,7 +35,7 @@ type Request struct {
 	Body   []byte // nil for none
 }
 
-// Server is a running fake; its URL followed by /api is the API's address.
+// Server is a running fake of the API.
 type Server struct {
 	*httptest.Server
 
@@ -61,6 +62,18 @@ func New(t testing.TB) *Server {
 	t.Cleanup(s.stop)
 
 	return s
+}
+
+// Endpoint returns the address of the fake's API, to give to client.WithEndpoint.
+func (s *Server) Endpoint() string {
+	s.t.Helper()
+
+	endpoint, err := url.JoinPath(s.URL, "api")
+	if err != nil {
+		s.t.Fatalf("fakesuperspace: %v", err)
+	}
+
+	return endpoint
 }
 
 func (s *Server) stop() {
@@ -132,6 +145,10 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 	what := fmt.Sprintf("record %q", record.Name)
 	added := &storedRecord{}
 	s.copyAs(what, record, added)
+	// The API answers null for a record without a comment.
+	if record.Comment == "" {
+		added.Comment = nil
+	}
 	owner.Records = append(owner.Records, added)
 
 	var seeded models.Record

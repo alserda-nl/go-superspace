@@ -38,6 +38,10 @@ func TestName_Refuses(t *testing.T) {
 
 		assert.Error(t, err, in)
 	}
+
+	_, err := normalize.Name("", "www")
+
+	assert.ErrorContains(t, err, `name "www" has no zone to go in: the zone's name is empty`)
 }
 
 func TestName_SaysWhatIsWrong(t *testing.T) {

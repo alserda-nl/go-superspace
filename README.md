@@ -124,7 +124,7 @@ func TestSomething(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
 
-	apiClient, err := client.New(fakesuperspace.APIKey, client.WithEndpoint(fake.URL+"/api"))
+	apiClient, err := client.New(fakesuperspace.APIKey, client.WithEndpoint(fake.Endpoint()))
 	// ...
 }
 ```

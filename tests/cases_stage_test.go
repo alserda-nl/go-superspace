@@ -246,6 +246,7 @@ func (s *casesStage) the_change_is_answered_as_the_row_says() *casesStage {
 	actual := s.read(s.recordPath(), "dns_record")
 	if change.Status != http.StatusAccepted {
 		s.assert.Equal(anySlice(change.Errors), s.answer["errors"])
+		s.assert.NotContains(s.answer, "code")
 		s.assert.Equal(s.created, actual)
 		return s
 	}
@@ -274,7 +275,7 @@ func (s *casesStage) the_delete_is_accepted() *casesStage {
 	return s
 }
 
-// holds requires every field of expected to be present in actual and equal to it.
+// holds requires every field of expected in actual, and null for each field only some types have that it lacks.
 func (s *casesStage) holds(expected map[string]any, actual any) {
 	encoded, err := json.Marshal(expected)
 	s.require.NoError(err)
@@ -286,6 +287,12 @@ func (s *casesStage) holds(expected map[string]any, actual any) {
 	for name, value := range wanted {
 		s.require.Contains(fields, name)
 		s.assert.Equal(value, fields[name], name)
+	}
+
+	for _, name := range []string{"priority", "weight", "port", "flags", "record_tag"} {
+		if _, listed := wanted[name]; !listed {
+			s.assert.Nil(fields[name], name)
+		}
 	}
 }
 
