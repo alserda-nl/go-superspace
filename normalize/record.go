@@ -3,6 +3,7 @@ package normalize
 import "github.com/alserda-nl/go-superspace/models"
 
 // SameRecord reports whether two records in zone mean the same, whatever their TTLs.
+// An SVCB or HTTPS value has to have its number in front: the priority field of such a record is not compared.
 func SameRecord(zone string, a, b models.Record) bool {
 	return a.Type == b.Type &&
 		SameName(zone, a.Name, b.Name) &&

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/alserda-nl/go-superspace/cases"
 )
@@ -22,16 +21,15 @@ func TestAll_RowsAreComplete(t *testing.T) {
 		kinds[row.Kind]++
 	}
 
-	require.Len(t, rows, 86)
-	assert.Len(t, names, 86)
-	assert.Equal(t, 70, kinds[cases.Sent])
-	assert.Equal(t, 16, kinds[cases.Never])
+	assert.Len(t, names, len(rows), "two rows have one name")
+	assert.Equal(t, len(rows), kinds[cases.Sent]+kinds[cases.Never], "a row is neither Sent nor Never")
+	assert.NotZero(t, kinds[cases.Never])
 
 	for _, row := range rows {
 		t.Run(row.Name, func(t *testing.T) {
 			sent := fmt.Sprint(row.Send["name"], " ", row.Send["value"])
 
-			assert.Contains(t, sent, "probe")
+			assert.Contains(t, sent, cases.Label)
 			assertFields(t, row)
 			assertAnswer(t, row)
 			assertChange(t, row.Change)

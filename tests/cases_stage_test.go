@@ -48,7 +48,7 @@ func newCasesStage(t *testing.T, table *stage, row cases.Case) (*casesStage, *ca
 
 // inTarget writes the run's label and the zone's name into the row's strings.
 func inTarget(s *stage, row cases.Case) cases.Case {
-	replacer := strings.NewReplacer("probe", s.target.label, cases.Zone, s.target.zone.Name)
+	replacer := strings.NewReplacer(cases.Label, s.target.label, cases.Zone, s.target.zone.Name)
 	fields := func(from map[string]any) map[string]any {
 		to := make(map[string]any, len(from))
 		for name, value := range from {

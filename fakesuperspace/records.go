@@ -71,7 +71,7 @@ func (s *Server) changeRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fields, ok := dnsRecord(r)
-	if !ok {
+	if !ok || len(fields) == 0 {
 		badRequest(w)
 		return
 	}

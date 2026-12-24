@@ -2,6 +2,7 @@ package fakesuperspace_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -554,6 +555,31 @@ func TestFake_RefusesACreate(t *testing.T) {
 				"Port is not a number",
 			},
 		},
+		{
+			name:     "a port below zero",
+			record:   map[string]any{"record_type": models.TypeSRV, "name": "_sip._tcp", "value": "sip.example.org", "priority": 10, "weight": 5, "port": -1},
+			expected: []any{"Port must be greater than or equal to 0"},
+		},
+		{
+			name:     "a TLSA of matching type 2 with short data",
+			record:   map[string]any{"record_type": models.TypeTLSA, "name": "_443._tcp", "value": "3 1 2 abab"},
+			expected: []any{"Value certificate data must be 128 hex characters for matching type 2"},
+		},
+		{
+			name:     "a TLSA of matching type 0 with data that is not hexadecimal",
+			record:   map[string]any{"record_type": models.TypeTLSA, "name": "_443._tcp", "value": "3 1 0 xyz"},
+			expected: []any{"Value certificate data must be hexadecimal"},
+		},
+		{
+			name:     "a TLSA with five parts",
+			record:   map[string]any{"record_type": models.TypeTLSA, "name": "_443._tcp", "value": "3 1 0 ab cd"},
+			expected: []any{"Value must be usage selector matching-type certificate-data, e.g. 3 1 1 <hex>"},
+		},
+		{
+			name:     "a TLSA with a usage that is no number",
+			record:   map[string]any{"record_type": models.TypeTLSA, "name": "_443._tcp", "value": "x 1 0 ab"},
+			expected: []any{"Value usage must be 0-3"},
+		},
 	}
 
 	for _, test := range tests {
@@ -594,6 +620,18 @@ func TestFake_ARefusedChangeLeavesTheRecordAsItWas(t *testing.T) {
 			record:   map[string]any{"record_type": models.TypeCAA, "name": "www", "value": "letsencrypt.org", "flags": 0, "record_tag": "issue"},
 			change:   map[string]any{"record_tag": nil},
 			expected: []any{"Record tag can't be blank"},
+		},
+		{
+			name:     "a priority other than the number in front",
+			record:   map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": `1 . alpn="h2"`},
+			change:   map[string]any{"value": `3 . alpn="h2"`, "priority": 2},
+			expected: []any{"Value priority in value (3) conflicts with priority (2)"},
+		},
+		{
+			name:     "a weight below zero",
+			record:   map[string]any{"record_type": models.TypeSRV, "name": "_sip._tcp", "value": "sip.example.org", "priority": 10, "weight": 5, "port": 5060},
+			change:   map[string]any{"weight": -1},
+			expected: []any{"Weight must be greater than or equal to 0"},
 		},
 	}
 
@@ -662,7 +700,7 @@ func TestFake_AChangeStoresNullForAFieldInAnotherForm(t *testing.T) {
 func TestFake_HoldsAHugeNumberWithinWhatItKeepsExact(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
-	record := map[string]any{"record_type": models.TypeSRV, "name": "_sip._tcp", "value": "sip.example.org", "priority": -1e300, "weight": 0, "port": 1e300}
+	record := map[string]any{"name": "www", "value": "192.0.2.1", "priority": -1e300, "port": 1e300}
 
 	actual := create(t, fake, zone.ID, record)
 
@@ -798,7 +836,7 @@ func TestFake_AChangeMovesUpdatedAtOnlyWhenSomethingChanged(t *testing.T) {
 		{
 			name:     "no field",
 			change:   map[string]any{},
-			status:   http.StatusAccepted,
+			status:   http.StatusBadRequest,
 			expected: false,
 		},
 		{
@@ -873,16 +911,6 @@ func TestFake_AChangeKeepsAServiceValueAndItsPriorityAlike(t *testing.T) {
 	}
 }
 
-func TestFake_APrioritySentBesideANumberInFrontWins(t *testing.T) {
-	fake := fakesuperspace.New(t)
-	zone := fake.SeedZone("example.com")
-	record := map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": `1 . alpn="h2"`, "priority": 2}
-
-	actual := create(t, fake, zone.ID, record)
-
-	assertHolds(t, map[string]any{"value": `2 . alpn="h2"`, "priority": 2}, actual)
-}
-
 func TestFake_AServiceValueWithoutANumberOrAPriorityStays(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
@@ -901,6 +929,78 @@ func TestFake_APriorityChangedToNullKeepsTheNumberInFront(t *testing.T) {
 
 	assert.Equal(t, http.StatusAccepted, status)
 	assertHolds(t, map[string]any{"value": `1 . alpn="h2"`, "priority": 1}, readRecord(t, fake, zone.ID, created))
+}
+
+func TestFake_TakesTLSADataOfTheLengthItsMatchingTypeAsks(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{
+			name:  "matching type 0, any length",
+			value: "3 1 0 abc",
+		},
+		{
+			name:  "matching type 2, 128 characters",
+			value: fmt.Sprintf("3 1 2 %s", strings.Repeat("ab", 64)),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fake := fakesuperspace.New(t)
+			zone := fake.SeedZone("example.com")
+
+			actual := create(t, fake, zone.ID, map[string]any{"record_type": models.TypeTLSA, "name": "_443._tcp", "value": test.value})
+
+			assert.Equal(t, test.value, actual["value"])
+		})
+	}
+}
+
+func TestFake_LooksAtAFlattensClashBeforeItsType(t *testing.T) {
+	tests := []struct {
+		name     string
+		on       string
+		expected []any
+	}{
+		{
+			name:     "on the name of an A record",
+			on:       "www",
+			expected: []any{"The record with the same name already exists.\r"},
+		},
+		{
+			name:     "on a free name",
+			on:       "free",
+			expected: []any{"Unknown record type\r"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fake := fakesuperspace.New(t)
+			zone := fake.SeedZone("example.com")
+			seedAddress(fake, zone.ID)
+			record := map[string]any{"record_type": models.TypeFlatten, "name": test.on, "value": "target.example.org"}
+
+			status, answer := send(t, fake, http.MethodPost, recordsPath(zone.ID), record)
+
+			assert.Equal(t, http.StatusUnprocessableEntity, status)
+			assert.Equal(t, test.expected, answer["errors"])
+		})
+	}
+}
+
+func TestFake_AChangeWithoutAFieldIsA400(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+	created := create(t, fake, zone.ID, map[string]any{"name": "www", "value": "192.0.2.1"})
+
+	response, answer := call(t, fake, http.MethodPatch, recordPath(zone.ID, idOf(t, created)), fakesuperspace.APIKey, `{"dns_record": {}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+	assert.JSONEq(t, `{"status": 400, "error": "Bad Request"}`, answer)
+	assert.Equal(t, created, readRecord(t, fake, zone.ID, created))
 }
 
 // asGiven returns seeded without what SeedRecord fills in for given: an ID and the times.
