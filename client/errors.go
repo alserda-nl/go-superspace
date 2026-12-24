@@ -52,6 +52,8 @@ type APIError struct {
 	note string
 	// endpoint is the endpoint's scheme, host and path.
 	endpoint string
+	// serverErrored says an attempt of the call was answered 5xx.
+	serverErrored bool
 	// cause is why the answer could not be read whole or its redirect was not followed, if so.
 	cause error
 }
@@ -102,7 +104,7 @@ func (e *APIError) Error() string {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
 
-	if e.Method == http.MethodDelete && e.StatusCode == http.StatusNotFound && e.Attempts > 1 {
+	if e.Method == http.MethodDelete && e.StatusCode == http.StatusNotFound && e.serverErrored {
 		text = fmt.Sprintf("%s; an earlier attempt may have removed the record", text)
 	}
 

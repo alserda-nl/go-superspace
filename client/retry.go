@@ -186,6 +186,9 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 	}
 
 	callOf(s.req).reached = response.StatusCode != http.StatusTooManyRequests
+	if response.StatusCode >= http.StatusInternalServerError {
+		callOf(s.req).serverErrored = true
+	}
 
 	if response.Body == nil {
 		response.Body = http.NoBody

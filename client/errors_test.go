@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -399,16 +400,39 @@ func TestAPIError_SaysWhenAChangeOrADeleteMayBeCarriedOut(t *testing.T) {
 }
 
 func TestAPIError_SaysThatAnEarlierAttemptMayHaveRemovedTheRecord(t *testing.T) {
-	answers := []*http.Response{
-		stubResponse(http.StatusServiceUnavailable, nil, ""),
-		stubResponse(http.StatusNotFound, nil, ""),
+	cases := []struct {
+		name     string
+		first    int
+		expected string
+	}{
+		{
+			name:     "the earlier attempt was answered 503",
+			first:    http.StatusServiceUnavailable,
+			expected: "; an earlier attempt may have removed the record",
+		},
+		{
+			name:     "the earlier attempt was refused with a 429",
+			first:    http.StatusTooManyRequests,
+			expected: "",
+		},
 	}
-	client := newStubbedClient(t, &recordingTransport{responses: answers}, WithRetryWait(0))
 
-	err := client.Records.Delete(t.Context(), "z", "r")
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				answers := []*http.Response{
+					stubResponse(testCase.first, nil, ""),
+					stubResponse(http.StatusNotFound, nil, ""),
+				}
+				client := newStubbedClient(t, &recordingTransport{responses: answers}, WithRetryWait(0))
 
-	require.ErrorIs(t, err, ErrNotFound)
-	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/z/records/r: 404 Not Found: the API does not know an ID in this path, or by its documentation the key cannot reach it, or the endpoint https://api.example.com/api is wrong (after 2 attempts); an earlier attempt may have removed the record")
+				err := client.Records.Delete(t.Context(), "z", "r")
+
+				require.ErrorIs(t, err, ErrNotFound)
+				assert.EqualError(t, err, fmt.Sprintf("superspace: DELETE /api/dns_zones/z/records/r: 404 Not Found: the API does not know an ID in this path, or by its documentation the key cannot reach it, or the endpoint https://api.example.com/api is wrong (after 2 attempts)%s", testCase.expected))
+			})
+		})
+	}
 }
 
 func TestShorten_CutsOnlyATextLongerThanItShows(t *testing.T) {

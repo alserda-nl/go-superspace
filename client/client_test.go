@@ -505,6 +505,20 @@ func TestCall_StopsAfterTenRedirects(t *testing.T) {
 	assert.Len(t, next.requests, 10)
 }
 
+func TestCall_FollowsARedirectToTheEndpointsHostInOtherCapitals(t *testing.T) {
+	next := &recordingTransport{responses: []*http.Response{
+		stubResponse(http.StatusFound, http.Header{"Location": {"https://API.Example.com/api/dns_zones/z"}}, ""),
+		stubResponse(http.StatusNotFound, nil, ""),
+	}}
+	client := newStubbedClient(t, next)
+
+	_, err := client.Zones.Get(t.Context(), "z")
+
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Len(t, next.requests, 2)
+	assert.Equal(t, fmt.Sprintf("Bearer %s", testKey), next.requests[1].Header.Get("Authorization"))
+}
+
 func TestWithHTTPClient_KeepsTheCallersRedirectCheck(t *testing.T) {
 	refused := errors.New("this caller follows no redirect")
 	next := &recordingTransport{responses: []*http.Response{

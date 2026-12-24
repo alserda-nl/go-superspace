@@ -23,4 +23,4 @@ cover: ## Run every test and print how much of the module they cover
 
 .PHONY: install-golangci
 install-golangci: ## Install golangci-lint
-	@curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $$(go env GOPATH)/bin v$(GOLANGCI_VERSION)
+	@curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v$(GOLANGCI_VERSION)/install.sh | sh -s -- -b $$(go env GOPATH)/bin v$(GOLANGCI_VERSION)

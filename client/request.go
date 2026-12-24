@@ -250,6 +250,8 @@ type callInfo struct {
 	note string
 	// sent is how often the request was sent, on the last redirect's way when it was redirected.
 	sent int
+	// serverErrored says an attempt was answered 5xx, so the API may have carried it out.
+	serverErrored bool
 	// reached says the last attempt can have reached the API and got no 429, which refuses it.
 	reached bool
 }
@@ -301,6 +303,7 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 		apiErr.endpoint = schemeHostAndPath(c.endpoint)
 		apiErr.Attempts = info.sent
 		apiErr.note = info.note
+		apiErr.serverErrored = info.serverErrored
 		apiErr.cause = readErr
 
 		return nil, apiErr
