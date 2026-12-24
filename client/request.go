@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -122,8 +124,11 @@ func (a *answer) describe() string {
 // a call is. The API answered a create with a success, so its record is most likely stored.
 func (a *answer) errorf(format string, args ...any) error {
 	err := fmt.Errorf("superspace: %s %s: %w", a.method, a.path, fmt.Errorf(format, args...))
-	if a.method == http.MethodPost {
+	switch a.method {
+	case http.MethodPost:
 		return fmt.Errorf("%w; %w", err, ErrMaybeStored)
+	case http.MethodPatch, http.MethodDelete:
+		return fmt.Errorf("%w; %s", err, maybeCarriedOut)
 	}
 
 	return err
@@ -263,24 +268,12 @@ func callOf(req *http.Request) *callInfo {
 // and one longer than answerLimit fails.
 func (c *Client) exchange(ctx context.Context, method string, address *url.URL, content []byte) (*answer, error) {
 	path := address.EscapedPath()
-
-	var body io.Reader
-	if content != nil {
-		// A bytes.Reader lets the retries send the body again.
-		body = bytes.NewReader(content)
-	}
-
-	info := &callInfo{number: c.calls.Add(1)}
-	request, err := http.NewRequestWithContext(context.WithValue(ctx, callKey{}, info), method, address.String(), body)
+	request, err := c.newRequest(ctx, method, address, content)
 	if err != nil {
 		return nil, fmt.Errorf("superspace: %s %s: %w", method, path, err)
 	}
 
-	request.Header.Set("Accept", jsonMediaType)
-	if content != nil {
-		request.Header.Set("Content-Type", jsonMediaType)
-	}
-
+	info := callOf(request)
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		return nil, unanswered(method, path, info, response, hiding(c.hide, withoutURL(err)))
@@ -296,11 +289,16 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 	}
 	var readErr error
 	if got.body, readErr = readAnswer(response.Body); readErr != nil {
+		// A body that broke off is logged where it is read.
+		if c.logger != nil && errors.Is(readErr, errTooLong) {
+			c.logger.LogAttrs(ctx, slog.LevelWarn, unreadMessage, append(requestAttrs(request), slog.String("error", readErr.Error()))...)
+		}
 		readErr = fmt.Errorf("reading %s: %w", got.describe(), readErr)
 	}
 
 	if got.status >= http.StatusMultipleChoices {
-		apiErr := newAPIError(method, path, got.status, got.body, c.hide)
+		apiErr := newAPIError(got)
+		apiErr.endpoint = schemeHostAndPath(c.endpoint)
 		apiErr.Attempts = info.sent
 		apiErr.note = info.note
 		apiErr.cause = readErr
@@ -312,6 +310,28 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 	}
 
 	return got, nil
+}
+
+// newRequest returns the request of a new call, with content as its JSON body when it is not nil.
+func (c *Client) newRequest(ctx context.Context, method string, address *url.URL, content []byte) (*http.Request, error) {
+	var body io.Reader
+	if content != nil {
+		// A bytes.Reader lets the retries send the body again.
+		body = bytes.NewReader(content)
+	}
+
+	info := &callInfo{number: c.calls.Add(1)}
+	request, err := http.NewRequestWithContext(context.WithValue(ctx, callKey{}, info), method, address.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	request.Header.Set("Accept", jsonMediaType)
+	if content != nil {
+		request.Header.Set("Content-Type", jsonMediaType)
+	}
+
+	return request, nil
 }
 
 // unanswered is the error of a call that Go gave no answer to read for: Go's own error, or an
@@ -329,9 +349,15 @@ func unanswered(method, path string, info *callInfo, response *http.Response, er
 	}
 
 	err = fmt.Errorf("superspace: %s %s: %w", method, path, err)
-	// Nothing says the API did not carry out a create that reached it.
-	if method == http.MethodPost && info.reached {
+	// Nothing says the API did not carry out a call that reached it.
+	if !info.reached {
+		return err
+	}
+	switch method {
+	case http.MethodPost:
 		return fmt.Errorf("%w; %w", err, ErrMaybeStored)
+	case http.MethodPatch, http.MethodDelete:
+		return fmt.Errorf("%w; %s", err, maybeCarriedOut)
 	}
 
 	return err
@@ -370,6 +396,9 @@ func hiding(hide func(string) string, err error) error {
 // fill the memory.
 const answerLimit = 32 << 20
 
+// errTooLong is readAnswer's error for a body over answerLimit.
+var errTooLong = fmt.Errorf("it is longer than %d MiB, the most the client reads", answerLimit>>20)
+
 // readAnswer reads body up to answerLimit. It returns what it read, also when it fails: for a
 // longer body, or for one that breaks off.
 func readAnswer(body io.Reader) ([]byte, error) {
@@ -378,7 +407,7 @@ func readAnswer(body io.Reader) ([]byte, error) {
 		return content, err
 	}
 	if len(content) > answerLimit {
-		return content[:answerLimit], fmt.Errorf("it is longer than %d MiB, the most the client reads", answerLimit>>20)
+		return content[:answerLimit], errTooLong
 	}
 
 	return content, nil

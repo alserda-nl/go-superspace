@@ -129,7 +129,7 @@ func TestZonesList_FailsWhenALaterPageDoes(t *testing.T) {
 	zones, err := client.Zones.List(t.Context())
 
 	assert.Nil(t, zones, "a part of the list would read as the whole")
-	assert.EqualError(t, err, "superspace: GET /api/dns_zones: 500 Internal Server Error")
+	assert.EqualError(t, err, "reading page 2 of the zones: superspace: GET /api/dns_zones: 500 Internal Server Error")
 }
 
 func TestZonesByName_TakesTheWholeName(t *testing.T) {

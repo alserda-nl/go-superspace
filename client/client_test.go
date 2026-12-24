@@ -388,7 +388,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 			method:           http.MethodDelete,
 			status:           http.StatusFound,
 			location:         "/api/elsewhere",
-			expected:         "superspace: DELETE /api/dns_zones/z: 302 Found: the redirect to /api/elsewhere would turn the DELETE into a GET",
+			expected:         "superspace: DELETE /api/dns_zones/z: 302 Found: the redirect to /api/elsewhere would turn the DELETE into a GET; the API may have carried this out",
 			expectedRequests: 1,
 		},
 		{
@@ -396,7 +396,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 			method:           http.MethodPatch,
 			status:           http.StatusSeeOther,
 			location:         "/api/elsewhere",
-			expected:         "superspace: PATCH /api/dns_zones/z: 303 See Other: the redirect to /api/elsewhere would turn the PATCH into a GET",
+			expected:         "superspace: PATCH /api/dns_zones/z: 303 See Other: the redirect to /api/elsewhere would turn the PATCH into a GET; the API may have carried this out",
 			expectedRequests: 1,
 		},
 		{
@@ -428,7 +428,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 			method:           http.MethodDelete,
 			status:           http.StatusTemporaryRedirect,
 			location:         "https://other.example.com/api/dns_zones/z",
-			expected:         "superspace: DELETE /api/dns_zones/z: 307 Temporary Redirect: the redirect would send the request to https://other.example.com, not to the endpoint's scheme and host",
+			expected:         "superspace: DELETE /api/dns_zones/z: 307 Temporary Redirect: the redirect would send the request to https://other.example.com, not to the endpoint's scheme and host; the API may have carried this out",
 			expectedRequests: 1,
 		},
 		{
@@ -607,7 +607,7 @@ func TestCall_AnAnswerThatIsNoSuccessIsAnError(t *testing.T) {
 			call: func(t *testing.T, client *Client) error {
 				return client.Records.Delete(t.Context(), "z", "r")
 			},
-			expected: "superspace: DELETE /api/dns_zones/z/records/r: 301 Moved Permanently",
+			expected: "superspace: DELETE /api/dns_zones/z/records/r: 301 Moved Permanently; the API may have carried this out",
 		},
 		{
 			name:   "a 300 to a change",
@@ -615,7 +615,7 @@ func TestCall_AnAnswerThatIsNoSuccessIsAnError(t *testing.T) {
 			call: func(t *testing.T, client *Client) error {
 				return client.Records.Update(t.Context(), "z", "r", models.RecordUpdate{})
 			},
-			expected: "superspace: PATCH /api/dns_zones/z/records/r: 300 Multiple Choices",
+			expected: "superspace: PATCH /api/dns_zones/z/records/r: 300 Multiple Choices; the API may have carried this out",
 		},
 		{
 			name:        "a 200 with a page to a delete",
@@ -625,7 +625,7 @@ func TestCall_AnAnswerThatIsNoSuccessIsAnError(t *testing.T) {
 			call: func(t *testing.T, client *Client) error {
 				return client.Records.Delete(t.Context(), "z", "r")
 			},
-			expected: "superspace: DELETE /api/dns_zones/z/records/r: the 200 answer (text/html) is not JSON: <html> <h1>maintenance</h1> </html>",
+			expected: "superspace: DELETE /api/dns_zones/z/records/r: the 200 answer (text/html) is not JSON: <html> <h1>maintenance</h1> </html>; the API may have carried this out",
 		},
 		{
 			name:        "a 202 with a plain text to a delete",
@@ -635,7 +635,7 @@ func TestCall_AnAnswerThatIsNoSuccessIsAnError(t *testing.T) {
 			call: func(t *testing.T, client *Client) error {
 				return client.Records.Delete(t.Context(), "z", "r")
 			},
-			expected: "superspace: DELETE /api/dns_zones/z/records/r: the 202 answer (text/plain) is not JSON: maintenance",
+			expected: "superspace: DELETE /api/dns_zones/z/records/r: the 202 answer (text/plain) is not JSON: maintenance; the API may have carried this out",
 		},
 		{
 			name:        "a 200 with a page to a zone read",
@@ -733,7 +733,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 				_, err := client.Zones.List(t.Context())
 				return err
 			},
-			expected: `superspace: GET /api/dns_zones: entry 2 of the dns_zones of the 200 answer (application/json) holds no id: {"name":"example.com"}`,
+			expected: `reading page 1 of the zones: superspace: GET /api/dns_zones: entry 2 of the dns_zones of the 200 answer (application/json) holds no id: {"name":"example.com"}`,
 		},
 		{
 			name:   "the list of zones without its member",
@@ -742,7 +742,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 				_, err := client.Zones.List(t.Context())
 				return err
 			},
-			expected: "superspace: GET /api/dns_zones: the 200 answer (application/json) holds no dns_zones: {}",
+			expected: "reading page 1 of the zones: superspace: GET /api/dns_zones: the 200 answer (application/json) holds no dns_zones: {}",
 		},
 		{
 			name:     "a create without its object",
@@ -956,7 +956,8 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 
 			require.ErrorContains(t, err, testCase.expected)
 			assert.NotContains(t, err.Error(), "\n")
-			assert.True(t, strings.HasSuffix(err.Error(), "..."), "the text should end where it is cut: %s", err)
+			answered := strings.TrimSuffix(err.Error(), fmt.Sprintf("; %s", maybeCarriedOut))
+			assert.True(t, strings.HasSuffix(answered, "..."), "the answer should end where it is cut: %s", err)
 			assert.Less(t, len(err.Error()), 500)
 		})
 	}
@@ -997,6 +998,12 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 		// apiError says the error holds an *APIError.
 		apiError bool
 	}{
+		{
+			name:     "a change's 202, which the API may have carried out",
+			method:   http.MethodPatch,
+			status:   http.StatusAccepted,
+			expected: "superspace: PATCH /api/dns_zones/z: reading the 202 answer: unexpected EOF; the API may have carried this out",
+		},
 		{
 			name:     "a 200",
 			status:   http.StatusOK,
@@ -1048,6 +1055,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			require.EqualError(t, err, testCase.expected)
 			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 			assert.NotContains(t, output.String(), "cut off", "the time limit did not end this answer")
+			assert.Regexp(t, `level=WARN msg="superspace answer not read whole" call=1 method=\w+ path=/api/dns_zones/z error="unexpected EOF"`, output.String())
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 
 			var apiErr *APIError
@@ -1090,16 +1098,18 @@ func TestCall_EndsTheTimeLimitOfAnAttemptThatFailed(t *testing.T) {
 }
 
 func TestCall_AnAnswerLongerThanTheClientReads(t *testing.T) {
+	var output bytes.Buffer
 	client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		response := stubResponse(http.StatusOK, nil, "")
 		response.Body = io.NopCloser(io.LimitReader(strings.NewReader(strings.Repeat(" ", answerLimit+1)), answerLimit+1))
 
 		return response, nil
-	}))
+	}), WithLogger(slog.New(slog.NewTextHandler(&output, nil))))
 
 	_, err := client.Zones.Get(t.Context(), "z")
 
 	assert.EqualError(t, err, "superspace: GET /api/dns_zones/z: reading the 200 answer: it is longer than 32 MiB, the most the client reads")
+	assert.Contains(t, output.String(), `level=WARN msg="superspace answer not read whole" call=1 method=GET path=/api/dns_zones/z error="it is longer than 32 MiB, the most the client reads"`)
 }
 
 func TestCall_AnAnswerCutOffByItsContextNamesTheCause(t *testing.T) {
@@ -1491,17 +1501,35 @@ func TestCall_ShowsAnIDEscapedInAnError(t *testing.T) {
 
 	err := client.Records.Delete(t.Context(), "a b", "r")
 
-	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/a%20b/records/r: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong")
+	assert.EqualError(t, err, fmt.Sprintf("superspace: DELETE /api/dns_zones/a%%20b/records/r: 404 Not Found: the API does not know an ID in this path, or by its documentation the key cannot reach it, or the endpoint %s is wrong", schemeHostAndPath(client.endpoint)))
 }
 
 func TestCall_KeepsTheEndpointsPathAsItWasGiven(t *testing.T) {
-	next := &recordingTransport{responses: []*http.Response{stubResponse(http.StatusAccepted, nil, "")}}
-	client := newStubbedClient(t, next, WithEndpoint("https://api.example.com/a%2Fb"))
+	cases := []struct {
+		name     string
+		endpoint string
+	}{
+		{
+			name:     "an escaped slash",
+			endpoint: "https://api.example.com/a%2Fb",
+		},
+		{
+			name:     "an escaped slash and one at the end",
+			endpoint: "https://api.example.com/a%2Fb/",
+		},
+	}
 
-	err := client.Records.Delete(t.Context(), "z", "r")
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			next := &recordingTransport{responses: []*http.Response{stubResponse(http.StatusAccepted, nil, "")}}
+			client := newStubbedClient(t, next, WithEndpoint(testCase.endpoint))
 
-	require.NoError(t, err)
-	assert.Equal(t, "/a%2Fb/dns_zones/z/records/r", next.requests[0].URL.EscapedPath())
+			err := client.Records.Delete(t.Context(), "z", "r")
+
+			require.NoError(t, err)
+			assert.Equal(t, "/a%2Fb/dns_zones/z/records/r", next.requests[0].URL.EscapedPath())
+		})
+	}
 }
 
 func TestRecordsUpdate_SendsOnlyWhatIsSet(t *testing.T) {
@@ -1673,4 +1701,34 @@ func TestLogging_NumbersTheCallOnEveryLine(t *testing.T) {
 	assert.Contains(t, lines[1], `level=WARN msg="superspace answered a 5xx, waiting" call=1 method=DELETE path=/api/dns_zones/z/records/r status=503 wait=0s`)
 	assert.Contains(t, lines[2], `msg="superspace request" call=1 method=DELETE path=/api/dns_zones/z/records/r attempt=2`)
 	assert.Contains(t, lines[3], `msg="superspace request" call=2 method=DELETE path=/api/dns_zones/z/records/r attempt=1`)
+}
+
+func TestCall_HidesTheKeyBeforeItCutsAnAnswer(t *testing.T) {
+	body := fmt.Sprintf("%s%s", strings.Repeat("0", 297), testKey)
+	client := newStubbedClient(t, &recordingTransport{responses: []*http.Response{stubResponse(http.StatusOK, nil, body)}})
+
+	_, err := client.Zones.Get(t.Context(), "z")
+
+	require.ErrorContains(t, err, "(hi...")
+	assert.NotContains(t, err.Error(), testKey[:3])
+}
+
+func TestCall_TakesAnAnswerOfTheLargestSizeItReads(t *testing.T) {
+	zone := `{"dns_zone":{"id":"z","records":[]}}`
+	body := fmt.Sprintf("%s%s", zone, strings.Repeat(" ", answerLimit-len(zone)))
+	client := newStubbedClient(t, &recordingTransport{responses: []*http.Response{stubResponse(http.StatusOK, nil, body)}})
+
+	_, err := client.Zones.Get(t.Context(), "z")
+
+	assert.NoError(t, err)
+}
+
+func TestNew_WaitsWithJitter(t *testing.T) {
+	client, err := New(testKey)
+	require.NoError(t, err)
+	retries := retriesOf(t, client)
+
+	first, second := retries.randFloat(), retries.randFloat()
+
+	assert.NotEqual(t, first, second)
 }

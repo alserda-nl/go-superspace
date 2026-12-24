@@ -32,6 +32,9 @@ func (l *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return response, err
 }
 
+// unreadMessage is the line's message for a body that could not be read whole.
+const unreadMessage = "superspace answer not read whole"
+
 // requestAttrs returns what every line says of a request: the number of its call, which ties the
 // lines of one call together, its method and its path.
 func requestAttrs(req *http.Request) []slog.Attr {

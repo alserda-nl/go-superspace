@@ -376,7 +376,7 @@ func TestRetryTransport_NamesALaterAttemptThatGotNoAnswer(t *testing.T) {
 				err := client.callWithoutResult(t.Context(), http.MethodGet, []string{"dns_zones"}, nil)
 
 				assert.ErrorIs(t, err, io.EOF)
-				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones: attempt 2, after a %d: EOF", status))
+				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones: attempt 2, after a %d: the connection closed before an answer came: EOF", status))
 			})
 		})
 	}
@@ -648,7 +648,25 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 			name:     "a DELETE whose answer did not come",
 			method:   http.MethodDelete,
 			failure:  io.ErrUnexpectedEOF,
-			expected: "superspace: DELETE /api/dns_zones/z/records: unexpected EOF",
+			expected: "superspace: DELETE /api/dns_zones/z/records: unexpected EOF; the API may have carried this out",
+		},
+		{
+			name:     "a PATCH whose answer did not come",
+			method:   http.MethodPatch,
+			failure:  io.ErrUnexpectedEOF,
+			expected: "superspace: PATCH /api/dns_zones/z/records: unexpected EOF; the API may have carried this out",
+		},
+		{
+			name:     "a PATCH that reached no server",
+			method:   http.MethodPatch,
+			failure:  refusedDial(),
+			expected: "superspace: PATCH /api/dns_zones/z/records: dial tcp: connection refused",
+		},
+		{
+			name:     "a GET whose connection closed without an answer",
+			method:   http.MethodGet,
+			failure:  io.EOF,
+			expected: "superspace: GET /api/dns_zones/z/records: the connection closed before an answer came: EOF",
 		},
 	}
 

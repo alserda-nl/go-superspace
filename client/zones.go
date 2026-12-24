@@ -16,7 +16,7 @@ import (
 const (
 	// zonesKey is both the path of the zones and the member of the list's answer.
 	zonesKey = "dns_zones"
-	// zonesPerPage is the largest page of zones the API gives.
+	// zonesPerPage is the largest page of zones, 100 by the API's documentation.
 	zonesPerPage = 100
 	// defaultPage is the page the API gives when it does not read per_page, so a shorter first page
 	// is the whole list under either size.
@@ -30,8 +30,8 @@ type ZonesArea struct {
 	client *Client
 }
 
-// List returns every zone, without its records and name servers. A zone deleted while it reads
-// can hide another one.
+// List returns every zone, without its records and name servers. The list is read in pages, so a
+// zone deleted between two of them can keep another out of the result.
 func (a *ZonesArea) List(ctx context.Context) ([]models.Zone, error) {
 	var zones []models.Zone
 	seen := map[string]bool{}
@@ -43,7 +43,7 @@ func (a *ZonesArea) List(ctx context.Context) ([]models.Zone, error) {
 		}
 		listed, err := callFor[[]models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey}, query, nil, zonesKey, "id")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading page %d of the zones: %w", page, err)
 		}
 
 		before := len(zones)

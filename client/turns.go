@@ -71,17 +71,18 @@ func (t *turns) resetRefusals() {
 	t.refusals.Store(0)
 }
 
-// used returns how long the tries refused in a row have waited together; the caller holds the
-// turn. The count starts again once the last of them is older than expiry.
-func (t *turns) used(expiry time.Duration) time.Duration {
+// soFar returns how many tries in a row were refused and how long they waited together; the caller
+// holds the turn. The count starts again once the last of them is older than expiry.
+func (t *turns) soFar(expiry time.Duration) (refused int, waited time.Duration) {
 	if t.refusals.Load() > 0 && time.Since(t.last) > expiry {
 		t.resetRefusals()
 	}
-	if t.refusals.Load() == 0 {
-		return 0
+	refused = int(t.refusals.Load())
+	if refused == 0 {
+		return 0, 0
 	}
 
-	return t.waited
+	return refused, t.waited
 }
 
 // ended is the error of a request whose context ended with cause before its turn came.

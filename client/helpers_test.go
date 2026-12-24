@@ -26,14 +26,14 @@ func newTestClient(t *testing.T, transport http.RoundTripper) *Client {
 // newRetries returns the retries around next, waiting a millisecond after the first 5xx and without
 // the jitter.
 func newRetries(next http.RoundTripper, maxRetries int) *retryTransport {
-	return &retryTransport{
-		next:             next,
-		turns:            newTurns(),
+	retries := newRetryTransport(next, config{
 		maxRetries:       maxRetries,
-		firstWait:        time.Millisecond,
+		retryWait:        time.Millisecond,
 		rateLimitTimeout: defaultRateLimitTimeout,
-		randFloat:        midpoint,
-	}
+	})
+	retries.randFloat = midpoint
+
+	return retries
 }
 
 // midpoint pins the jitter to a factor of exactly 1.0 (0.8 + 0.4 * 0.5).

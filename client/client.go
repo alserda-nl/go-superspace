@@ -36,6 +36,8 @@ type Client struct {
 	endpoint *url.URL
 	// key gives the API key, to keep it out of the errors.
 	key apiKey
+	// logger gets the line about a body too long to read; nil logs nothing.
+	logger *slog.Logger
 	// calls numbers the calls, for the log.
 	calls atomic.Int64
 }
@@ -87,8 +89,8 @@ func WithHTTPClient(httpClient *http.Client) Option {
 }
 
 // WithLogger turns logging on: a line per attempt, at Debug, or at Warn when it got no answer, a
-// 429 or a 5xx other than 501, and a line at Warn per wait before another attempt, per give-up on
-// a wait and per answer cut off. Never a header or a body.
+// 429 or a 5xx other than 501, and a line at Warn per wait, per give-up on a wait and per body
+// that could not be read. Never a header or a body.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
@@ -107,7 +109,8 @@ func WithRetryWait(wait time.Duration) Option {
 }
 
 // WithRateLimitTimeout sets how long the Client waits in all while the API answers nothing but 429,
-// 11 minutes by default, before it returns the 429. 0 never tries again after a 429.
+// 11 minutes by default, before it returns the 429. 0 never tries again after a 429. The attempts'
+// own time comes on top, and the call's context is what bounds the whole.
 func WithRateLimitTimeout(timeout time.Duration) Option {
 	return func(c *config) { c.rateLimitTimeout = timeout }
 }
@@ -146,6 +149,7 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 		httpClient: &httpClient,
 		endpoint:   endpoint,
 		key:        key,
+		logger:     cfg.logger,
 	}
 	client.Zones = &ZonesArea{client: client}
 	client.Records = &RecordsArea{client: client}

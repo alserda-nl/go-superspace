@@ -80,7 +80,7 @@ func TestLoggingTransport_LogsAFailedAttempt(t *testing.T) {
 	assert.NotContains(t, output.String(), "status=")
 }
 
-func TestLevelOf_WarnsOfTheAttemptsTheRetriesAreFor(t *testing.T) {
+func TestLevelOf_WarnsOfNoAnswerA429AndA5xxOtherThan501(t *testing.T) {
 	cases := []struct {
 		name     string
 		status   int
