@@ -31,8 +31,7 @@ const (
 	longestRefusalWait = time.Minute
 )
 
-// attemptKey carries an attempt's number in its request's context, for the log and for
-// APIError.Attempts.
+// attemptKey carries an attempt's number in its request's context, for the log.
 type attemptKey struct{}
 
 // retryTransport sends each request, and again when the answer allows it: after a 429 alone, while
@@ -173,6 +172,7 @@ func (r *retryTransport) waitOutRefusals(s *sending, response *http.Response) (*
 // frees its connection for the wait; any other answer starts the count of refusals again.
 func (r *retryTransport) send(s *sending) (*http.Response, error) {
 	s.sent++
+	callOf(s.req).sent = s.sent
 	ctx, cancel := context.WithTimeoutCause(context.WithValue(s.req.Context(), attemptKey{}, s.sent), attemptTimeout, errAttemptTimeout)
 
 	response, err := r.next.RoundTrip(s.req.WithContext(ctx))
@@ -277,18 +277,20 @@ func temporary(status int) bool {
 }
 
 // serverErrorWait returns the wait before a retry after a 5xx: firstWait doubled per retry, capped
-// at longestServerErrorWait, plus or minus 20 percent, or what a usable Retry-After asks for and up
-// to 20 percent more. It reports false, with what was asked, when that is over longestRetryAfter.
+// at longestServerErrorWait, plus or minus 20 percent, or a longer Retry-After and up to 20 percent
+// more. It reports false, with what was asked, when that is over longestRetryAfter.
 func (r *retryTransport) serverErrorWait(retry int, response *http.Response) (time.Duration, bool) {
-	asked, ok := retryAfter(response.Header.Get("Retry-After"))
-	switch {
-	case !ok:
-		return r.jitter(doubled(r.firstWait, longestServerErrorWait, retry-1)), true
-	case asked > longestRetryAfter:
+	asked, _ := retryAfter(response.Header.Get("Retry-After"))
+	if asked > longestRetryAfter {
 		return asked, false
-	default:
-		return r.atLeast(asked), true
 	}
+
+	wait := r.jitter(doubled(r.firstWait, longestServerErrorWait, retry-1))
+	if asked > wait {
+		wait = r.atLeast(asked)
+	}
+
+	return wait, true
 }
 
 // refusalWait returns the wait before a refused request is tried again, at least until notBefore,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,7 +24,7 @@ func zonesFrom(first, count int) []models.Zone {
 	return zones
 }
 
-func TestZonesList_EndsOnAPageWithoutANewZone(t *testing.T) {
+func TestZonesList_FailsOnAPageWithoutANewZone(t *testing.T) {
 	requests := 0
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		requests++
@@ -32,9 +33,68 @@ func TestZonesList_EndsOnAPageWithoutANewZone(t *testing.T) {
 
 	zones, err := client.Zones.List(t.Context())
 
-	require.NoError(t, err)
-	assert.Len(t, zones, 100)
+	assert.Nil(t, zones)
+	assert.EqualError(t, err, "superspace: the API returned a page of zones with no new zone on it, so the list cannot be read whole")
 	assert.Equal(t, 2, requests)
+}
+
+func TestZonesList_ReadsUntilThePageThatEndsTheList(t *testing.T) {
+	cases := []struct {
+		name string
+		// size is how many zones the server gives a page.
+		size             int
+		zones            int
+		expectedRequests int
+	}{
+		{
+			name:             "no zones",
+			size:             100,
+			expectedRequests: 1,
+		},
+		{
+			name:             "a server that gives 50 a page",
+			size:             50,
+			zones:            120,
+			expectedRequests: 3,
+		},
+		{
+			name:             "a first page of 60",
+			size:             100,
+			zones:            60,
+			expectedRequests: 2,
+		},
+		{
+			name:             "a first page of 49",
+			size:             100,
+			zones:            49,
+			expectedRequests: 1,
+		},
+		{
+			name:             "two whole pages",
+			size:             100,
+			zones:            200,
+			expectedRequests: 3,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requests := 0
+			all := zonesFrom(1, testCase.zones)
+			client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				from := min((page-1)*testCase.size, len(all))
+				_ = json.NewEncoder(w).Encode(map[string]any{"dns_zones": all[from:min(from+testCase.size, len(all))]})
+			})
+
+			actual, err := client.Zones.List(t.Context())
+
+			require.NoError(t, err)
+			assert.Len(t, actual, testCase.zones)
+			assert.Equal(t, testCase.expectedRequests, requests)
+		})
+	}
 }
 
 func TestZonesList_ReturnsAZoneOnce(t *testing.T) {
@@ -144,4 +204,26 @@ func TestZonesByName_FailsWhenTheListDoes(t *testing.T) {
 
 	assert.Nil(t, actual)
 	assert.ErrorIs(t, err, ErrUnauthorized)
+}
+
+func TestZoneByName_PicksTheOneZoneWithThatName(t *testing.T) {
+	zones := []models.Zone{
+		{ID: "org", Name: "example.org"},
+		{ID: "first", Name: "twice.example.com"},
+		{ID: "second", Name: "Twice.example.com."},
+	}
+
+	found, foundErr := ZoneByName(zones, "Example.ORG.")
+	none, noneErr := ZoneByName(zones, "example.net")
+	twice, twiceErr := ZoneByName(zones, "twice.example.com")
+
+	require.NoError(t, foundErr)
+	assert.Equal(t, &zones[0], found)
+	assert.NotSame(t, &zones[0], found)
+	assert.Nil(t, none)
+	assert.ErrorIs(t, noneErr, ErrZoneNotFound)
+	assert.EqualError(t, noneErr, `superspace: no zone with that name: "example.net", among the 3 zones the key reaches`)
+	assert.Nil(t, twice)
+	assert.ErrorIs(t, twiceErr, ErrAmbiguousZone)
+	assert.EqualError(t, twiceErr, `superspace: more than one zone with that name: "twice.example.com", with the IDs first and second`)
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -358,7 +359,7 @@ func TestCall_SendsTheHeadersOfJSON(t *testing.T) {
 	var headers []http.Header
 	client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
 		headers = append(headers, r.Header.Clone())
-		_, _ = io.WriteString(w, `{"dns_record":{"id":"r"}}`)
+		_, _ = io.WriteString(w, `{"dns_record":{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}}`)
 	})
 
 	_, createErr := client.Records.Create(t.Context(), "z", models.RecordCreate{})
@@ -471,6 +472,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 				require.NoError(t, err)
 			} else {
 				require.EqualError(t, err, testCase.expected)
+				assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 
 				var apiErr *APIError
 				require.ErrorAs(t, err, &apiErr)
@@ -771,9 +773,9 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 		},
 		{
 			name:     "a create whose record is a list",
-			answer:   `{"dns_record":[{"id":"r"}]}`,
+			answer:   `{"dns_record":[{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]}`,
 			call:     create,
-			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r"}]; the API may have stored the record, so read the zone before creating it again`,
+			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]; the API may have stored the record, so read the zone before creating it again`,
 		},
 	}
 
@@ -787,6 +789,77 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			err := testCase.call(t, client)
 
 			assert.EqualError(t, err, testCase.expected)
+			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
+		})
+	}
+}
+
+func TestCall_ARecordThatLacksAMemberIsAnError(t *testing.T) {
+	whole := map[string]any{
+		"id":          "r",
+		"record_type": 99,
+		"name":        "www",
+		"value":       "192.0.2.1",
+		"ttl":         300,
+		"site":        nil,
+	}
+	without := func(member string) map[string]any {
+		record := maps.Clone(whole)
+		delete(record, member)
+		return record
+	}
+	with := func(member string, value any) map[string]any {
+		record := maps.Clone(whole)
+		record[member] = value
+		return record
+	}
+
+	cases := []struct {
+		name   string
+		record map[string]any
+		// expected is the member the error names, empty for a record that passes.
+		expected string
+	}{
+		{name: "every member, with a type the client does not know", record: whole},
+		{name: "a null name", record: with("name", nil)},
+		{name: "an empty value", record: with("value", "")},
+		{name: "no id", record: without("id"), expected: "id"},
+		{name: "an empty id", record: with("id", ""), expected: "id"},
+		{name: "no record_type", record: without("record_type"), expected: "record_type"},
+		{name: "a null record_type", record: with("record_type", nil), expected: "record_type"},
+		{name: "no value", record: without("value"), expected: "value"},
+		{name: "a null value", record: with("value", nil), expected: "value"},
+		{name: "no ttl", record: without("ttl"), expected: "ttl"},
+		{name: "a null ttl", record: with("ttl", nil), expected: "ttl"},
+		{name: "no name", record: without("name"), expected: "name"},
+		{name: "no site", record: without("site"), expected: "site"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			record, err := json.Marshal(testCase.record)
+			require.NoError(t, err)
+			client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/records/r") {
+					_, _ = fmt.Fprintf(w, `{"dns_record":%s}`, record)
+					return
+				}
+
+				wholeRecord, _ := json.Marshal(whole)
+				_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","records":[%s,%s]}}`, wholeRecord, record)
+			})
+
+			_, recordErr := client.Records.Get(t.Context(), "z", "r")
+			_, zoneErr := client.Zones.Get(t.Context(), "z")
+
+			if testCase.expected == "" {
+				require.NoError(t, recordErr)
+				require.NoError(t, zoneErr)
+				return
+			}
+
+			assert.EqualError(t, recordErr, fmt.Sprintf("superspace: GET /api/dns_zones/z/records/r: the dns_record of the 200 answer (text/plain; charset=utf-8) holds no %s: %s", testCase.expected, record))
+			assert.EqualError(t, zoneErr, fmt.Sprintf("superspace: GET /api/dns_zones/z: entry 2 of the records of the dns_zone of the 200 answer (text/plain; charset=utf-8) holds no %s: %s", testCase.expected, record))
 		})
 	}
 }
@@ -856,7 +929,7 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 		},
 		{
 			name:   "a member with a field of another kind",
-			answer: fmt.Sprintf("{\"dns_record\":{\n\"id\":\"r\",\"ttl\":\"300\",\"padding\":%q}}", padded),
+			answer: fmt.Sprintf("{\"dns_record\":{\n\"id\":\"r\",\"record_type\":0,\"name\":null,\"value\":\"v\",\"ttl\":\"300\",\"site\":null,\"padding\":%q}}", padded),
 			call: func(t *testing.T, client *Client) error {
 				_, err := client.Records.Get(t.Context(), "z", "r")
 				return err
@@ -891,14 +964,14 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 
 func TestCall_AFieldOfAnotherKindReturnsNoRecord(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"dns_record":{"id":"r","ttl":"300"}}`)
+		_, _ = io.WriteString(w, `{"dns_record":{"id":"r","record_type":0,"name":null,"value":"v","ttl":"300","site":null}}`)
 	})
 
 	actual, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 	assert.Nil(t, actual)
 	assert.ErrorContains(t, err, `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal string into Go struct field`)
-	assert.ErrorContains(t, err, `: {"id":"r","ttl":"300"}`)
+	assert.ErrorContains(t, err, `: {"id":"r","record_type":0,"name":null,"value":"v","ttl":"300","site":null}`)
 }
 
 func TestZonesGet_TakesAZoneThatHoldsNoRecords(t *testing.T) {
@@ -973,6 +1046,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			_, err := callFor[models.Zone](t.Context(), client, cmp.Or(testCase.method, http.MethodGet), []string{"dns_zones", "z"}, nil, nil, "dns_zone")
 
 			require.EqualError(t, err, testCase.expected)
+			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 			assert.NotContains(t, output.String(), "cut off", "the time limit did not end this answer")
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 
@@ -1092,7 +1166,7 @@ func TestCall_AContextThatEndedBeforeSendsNothing(t *testing.T) {
 	for range 50 {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		next := &recordingTransport{responses: []*http.Response{stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r"}}`)}}
+		next := &recordingTransport{responses: []*http.Response{stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}}`)}}
 		client := newStubbedClient(t, next)
 
 		_, err := client.Records.Create(ctx, "z", models.RecordCreate{})
@@ -1215,8 +1289,25 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
+		header http.Header
 		body   string
 	}{
+		{
+			name:   "a content type on a 200 that is not JSON",
+			status: http.StatusOK,
+			header: http.Header{"Content-Type": {fmt.Sprintf("text/%s", testKey)}},
+			body:   testKey,
+		},
+		{
+			name:   "a 200 with a value the decoder quotes",
+			status: http.StatusOK,
+			body:   fmt.Sprintf(`{"dns_zone":{"id":"z","records":[{"id":"r","record_type":0,"name":null,"value":"v","ttl":300,"site":null,"created_at":"%s"}]}}`, testKey),
+		},
+		{
+			name:   "a redirect to a Location that is no address",
+			status: http.StatusFound,
+			header: http.Header{"Location": {fmt.Sprintf("http://[%s", testKey)}},
+		},
 		{
 			name:   "a 500 with a text",
 			status: http.StatusInternalServerError,
@@ -1242,6 +1333,7 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				maps.Copy(w.Header(), testCase.header)
 				w.WriteHeader(testCase.status)
 				_, _ = io.WriteString(w, testCase.body)
 			}, WithMaxRetries(0))
@@ -1357,7 +1449,7 @@ func TestCall_AnIDThatCannotBeSentSendsNothing(t *testing.T) {
 	}
 
 	for _, testCase := range calls {
-		for _, unsendable := range []string{"", ".", ".."} {
+		for _, unsendable := range []string{"", ".", "..", "a/b", "../../z", `a\b`} {
 			ids := [][2]string{{unsendable, "r"}}
 			if testCase.takesRecord {
 				ids = append(ids, [2]string{"z", unsendable})
@@ -1371,7 +1463,7 @@ func TestCall_AnIDThatCannotBeSentSendsNothing(t *testing.T) {
 					err := testCase.call(t.Context(), client, pair[0], pair[1])
 
 					require.ErrorIs(t, err, ErrInvalidArgument)
-					assert.ErrorContains(t, err, `a zone or record ID is empty, "." or ".."`)
+					assert.ErrorContains(t, err, `a zone or record ID is empty, "." or "..", or holds "/" or "\"`)
 					assert.Empty(t, next.requests)
 				})
 			}
@@ -1386,10 +1478,10 @@ func TestCall_EscapesAnID(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	})
 
-	err := client.Records.Delete(t.Context(), "a/b", "c?d#e f")
+	err := client.Records.Delete(t.Context(), "a%2Fb", "c?d#e f")
 
 	require.NoError(t, err)
-	assert.Equal(t, "/api/dns_zones/a%2Fb/records/c%3Fd%23e%20f", path)
+	assert.Equal(t, "/api/dns_zones/a%252Fb/records/c%3Fd%23e%20f", path)
 }
 
 func TestCall_ShowsAnIDEscapedInAnError(t *testing.T) {
@@ -1397,9 +1489,9 @@ func TestCall_ShowsAnIDEscapedInAnError(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 
-	err := client.Records.Delete(t.Context(), "a/b", "r")
+	err := client.Records.Delete(t.Context(), "a b", "r")
 
-	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/a%2Fb/records/r: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong")
+	assert.EqualError(t, err, "superspace: DELETE /api/dns_zones/a%20b/records/r: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong")
 }
 
 func TestCall_KeepsTheEndpointsPathAsItWasGiven(t *testing.T) {
@@ -1467,7 +1559,7 @@ func TestRecordsUpdate_AnUnknownIDIsNotFound(t *testing.T) {
 
 func TestRecordsCreate_ReturnsTheRecordAsTheAPIStoredIt(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"dns_record":{"id":"r","record_type":2,"name":"www","value":"target.example.org","ttl":14400}}`)
+		_, _ = io.WriteString(w, `{"dns_record":{"id":"r","record_type":2,"name":"www","value":"target.example.org","ttl":14400,"site":null}}`)
 	})
 	sent := models.RecordCreate{
 		Type:  models.TypeCNAME,

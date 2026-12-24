@@ -12,12 +12,13 @@ import (
 )
 
 // apiURL returns the address of a call under the client's endpoint, each segment escaped. An
-// empty segment, "." or ".." would ask for another path, so it fails with ErrInvalidArgument.
+// empty segment, "." or "..", or one with a slash or a backslash, can ask for another path, so it
+// fails with ErrInvalidArgument.
 func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
-		if segment == "" || segment == "." || segment == ".." {
-			return nil, fmt.Errorf("%w: a zone or record ID is empty, \".\" or \"..\", in /%s", ErrInvalidArgument, strings.Join(segments, "/"))
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, `/\`) {
+			return nil, fmt.Errorf("%w: a zone or record ID is empty, \".\" or \"..\", or holds \"/\" or \"\\\", in /%s", ErrInvalidArgument, strings.Join(segments, "/"))
 		}
 
 		escaped[i] = url.PathEscape(segment)
@@ -30,6 +31,16 @@ func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 
 	return &address, nil
 }
+
+// What a record's check reads in an answer.
+const (
+	nameMember  = "name"
+	siteMember  = "site"
+	ttlMember   = "ttl"
+	typeMember  = "record_type"
+	valueMember = "value"
+	jsonNull    = "null"
+)
 
 // callFor sends a call and returns the answer's member name, which must hold each of the required
 // fields; when the member is a list, each of its entries must.
@@ -48,7 +59,7 @@ func callFor[T any](ctx context.Context, c *Client, method string, segments []st
 
 	var member T
 	if err := json.Unmarshal(raw, &member); err != nil {
-		return none, got.errorf("decoding %s: %w: %s", name, err, got.shown(raw))
+		return none, got.errorf("decoding %s: %w: %s", name, hiding(got.hide, err), got.shown(raw))
 	}
 
 	return member, nil
@@ -100,7 +111,7 @@ type answer struct {
 // describe names an answer by its status and its content type, if any: "the 200 answer
 // (text/html)".
 func (a *answer) describe() string {
-	if contentType := a.header.Get("Content-Type"); contentType != "" {
+	if contentType := a.hide(a.header.Get("Content-Type")); contentType != "" {
 		return fmt.Sprintf("the %d answer (%s)", a.status, contentType)
 	}
 
@@ -112,7 +123,7 @@ func (a *answer) describe() string {
 func (a *answer) errorf(format string, args ...any) error {
 	err := fmt.Errorf("superspace: %s %s: %w", a.method, a.path, fmt.Errorf(format, args...))
 	if a.method == http.MethodPost {
-		return fmt.Errorf("%w; %s", err, maybeStored)
+		return fmt.Errorf("%w; %w", err, ErrMaybeStored)
 	}
 
 	return err
@@ -134,7 +145,7 @@ func (a *answer) member(name string, required []string) (json.RawMessage, error)
 
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(a.body, &members); err != nil {
-		return nil, a.errorf("decoding %s: %w: %s", a.describe(), err, a.shown(a.body))
+		return nil, a.errorf("decoding %s: %w: %s", a.describe(), hiding(a.hide, err), a.shown(a.body))
 	}
 
 	raw := members[name]
@@ -162,14 +173,65 @@ func (a *answer) member(name string, required []string) (json.RawMessage, error)
 				return nil, a.errorf("%s of %s holds no %s: %s", subject, a.describe(), field, a.shown(entry))
 			}
 		}
+
+		if err := a.checkRecords(name, subject, entry, fields); err != nil {
+			return nil, err
+		}
 	}
 
 	return raw, nil
 }
 
+// checkRecords checks what a record holds in each record of the member called name: in the member
+// itself, or in the records of a zone. subject names the entry that fields are of.
+func (a *answer) checkRecords(name, subject string, entry json.RawMessage, fields map[string]json.RawMessage) error {
+	switch name {
+	case recordKey:
+		return a.checkRecord(subject, entry)
+	case zoneKey:
+		// Records that are no list fail when they are decoded.
+		var records []json.RawMessage
+		_ = json.Unmarshal(fields["records"], &records)
+		for i, record := range records {
+			if err := a.checkRecord(fmt.Sprintf("entry %d of the records of %s", i+1, subject), record); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// checkRecord fails when record lacks a member that would decode as a value the API did not give:
+// a missing type reads as an A record. subject names the record in the error.
+func (a *answer) checkRecord(subject string, record json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(record, &fields)
+
+	lacked := ""
+	for _, member := range []string{siteMember, nameMember} {
+		if _, ok := fields[member]; !ok {
+			lacked = member
+		}
+	}
+	for _, member := range []string{ttlMember, valueMember, typeMember} {
+		if value, ok := fields[member]; !ok || string(value) == jsonNull {
+			lacked = member
+		}
+	}
+	if blank(fields["id"]) {
+		lacked = "id"
+	}
+	if lacked == "" {
+		return nil
+	}
+
+	return a.errorf("%s of %s holds no %s: %s", subject, a.describe(), lacked, a.shown(record))
+}
+
 // blank reports whether a JSON value is missing, null or an empty string.
 func blank(value json.RawMessage) bool {
-	return len(value) == 0 || string(value) == "null" || string(value) == `""`
+	return len(value) == 0 || string(value) == jsonNull || string(value) == `""`
 }
 
 // callKey carries a call's callInfo in the context of its requests.
@@ -181,6 +243,8 @@ type callInfo struct {
 	number int64
 	// note is what the retries add to the call's error: why they stopped.
 	note string
+	// sent is how often the request was sent, on the last redirect's way when it was redirected.
+	sent int
 	// reached says the last attempt can have reached the API and got no 429, which refuses it.
 	reached bool
 }
@@ -219,7 +283,7 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, unanswered(method, path, info, response, err)
+		return nil, unanswered(method, path, info, response, hiding(c.hide, withoutURL(err)))
 	}
 	defer func() { _ = response.Body.Close() }()
 
@@ -237,7 +301,7 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 
 	if got.status >= http.StatusMultipleChoices {
 		apiErr := newAPIError(method, path, got.status, got.body, c.hide)
-		apiErr.Attempts = attemptOf(response.Request)
+		apiErr.Attempts = info.sent
 		apiErr.note = info.note
 		apiErr.cause = readErr
 
@@ -259,15 +323,15 @@ func unanswered(method, path string, info *callInfo, response *http.Response, er
 			Method:     method,
 			Path:       path,
 			StatusCode: response.StatusCode,
-			Attempts:   attemptOf(response.Request),
-			cause:      withoutURL(err),
+			Attempts:   info.sent,
+			cause:      err,
 		}
 	}
 
-	err = fmt.Errorf("superspace: %s %s: %w", method, path, withoutURL(err))
+	err = fmt.Errorf("superspace: %s %s: %w", method, path, err)
 	// Nothing says the API did not carry out a create that reached it.
 	if method == http.MethodPost && info.reached {
-		return fmt.Errorf("%w; %s", err, maybeStored)
+		return fmt.Errorf("%w; %w", err, ErrMaybeStored)
 	}
 
 	return err
@@ -278,6 +342,28 @@ func (c *Client) hide(text string) string {
 	key := c.key()
 
 	return strings.NewReplacer(key, hidden, strings.ReplaceAll(key, "/", `\/`), hidden).Replace(text)
+}
+
+// hiddenError is an error whose text does not hold the key; errors.Is and errors.As find its cause.
+type hiddenError struct {
+	text  string
+	cause error
+}
+
+func (e *hiddenError) Error() string {
+	return e.text
+}
+
+func (e *hiddenError) Unwrap() error {
+	return e.cause
+}
+
+// hiding returns err with its text passed through hide.
+func hiding(hide func(string) string, err error) error {
+	return &hiddenError{
+		text:  hide(err.Error()),
+		cause: err,
+	}
 }
 
 // answerLimit is the most of an answer the client reads, so an answer that does not end cannot
@@ -298,13 +384,8 @@ func readAnswer(body io.Reader) ([]byte, error) {
 	return content, nil
 }
 
-// attemptOf returns the number the retries gave req's attempt, or 0 for a nil req or one the
-// retries did not send.
+// attemptOf returns the number the retries gave req's attempt, or 0 for one they did not send.
 func attemptOf(req *http.Request) int {
-	if req == nil {
-		return 0
-	}
-
 	attempt, _ := req.Context().Value(attemptKey{}).(int)
 
 	return attempt

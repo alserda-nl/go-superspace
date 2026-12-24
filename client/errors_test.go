@@ -251,6 +251,7 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 			_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 			assert.EqualError(t, err, testCase.expected)
+			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 			assert.Equal(t, 1, requests)
 		})
 	}
@@ -270,6 +271,7 @@ func TestAPIError_PutsItsPartsInOneOrder(t *testing.T) {
 
 	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable: busy; try later: unexpected EOF (overloaded) (after 2 attempts); the API asks to wait 2m0s, and the client waits at most 1m0s; the API may have stored the record, so read the zone before creating it again")
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.ErrorIs(t, err, ErrMaybeStored)
 }
 
 func TestWithoutURL_DropsTheLayersOnTop(t *testing.T) {
@@ -322,4 +324,20 @@ func TestWithoutURL_DropsTheLayersOnTop(t *testing.T) {
 			assert.EqualError(t, actual, testCase.expected)
 		})
 	}
+}
+
+func TestAPIError_PrintsItsMessagesShortenedAndWithoutControlCharacters(t *testing.T) {
+	message := fmt.Sprintf("a\nb\tc\x1b[31md %s", strings.Repeat("x", 1000))
+	apiErr := &APIError{
+		Method:     http.MethodGet,
+		Path:       "/api/dns_zones",
+		StatusCode: http.StatusUnprocessableEntity,
+		Messages:   []string{message},
+	}
+
+	actual := apiErr.Error()
+
+	expected := fmt.Sprintf("superspace: GET /api/dns_zones: 422 Unprocessable Entity: a b c [31md %s...", strings.Repeat("x", textShown-12))
+	assert.Equal(t, expected, actual)
+	assert.Equal(t, []string{message}, apiErr.Messages)
 }

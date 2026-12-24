@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // jsonMediaType is the media type of the bodies the API takes and gives.
@@ -15,12 +16,10 @@ const jsonMediaType = "application/json"
 // textShown is how many characters of a body an error's text shows: some are a whole HTML page.
 const textShown = 300
 
-// maybeStored ends the error of a create that the API can have carried out: one without an answer,
-// or with one that does not say it was refused.
-const maybeStored = "the API may have stored the record, so read the zone before creating it again"
-
 // The errors to match with errors.Is.
 var (
+	// ErrMaybeStored says that a create failed after its request left: the API may have stored the record, so read the zone before creating it again.
+	ErrMaybeStored = errors.New("the API may have stored the record, so read the zone before creating it again")
 	// ErrInvalidConfig is New's error for a key or an option it cannot use.
 	ErrInvalidConfig = errors.New("superspace: invalid client configuration")
 	// ErrInvalidArgument is the error of a call given an ID it cannot send; no request is sent.
@@ -64,7 +63,7 @@ func (e *APIError) Error() string {
 	text := strings.TrimSpace(fmt.Sprintf("superspace: %s %s: %d %s", e.Method, e.Path, e.StatusCode, status))
 	// A part that only repeats the status adds nothing.
 	parts := 0
-	for _, part := range []string{strings.Join(e.Messages, "; "), shorten(e.Text)} {
+	for _, part := range []string{shorten(strings.Join(e.Messages, "; ")), shorten(e.Text)} {
 		if part != "" && !strings.EqualFold(part, status) {
 			text = fmt.Sprintf("%s: %s", text, part)
 			parts++
@@ -91,23 +90,32 @@ func (e *APIError) Error() string {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
 
-	// A 4xx and a 501 refuse a create; any other status leaves open whether the API stored it.
-	refused := (e.StatusCode >= http.StatusBadRequest && e.StatusCode < http.StatusInternalServerError) || e.StatusCode == http.StatusNotImplemented
-	if e.Method == http.MethodPost && !refused {
-		text = fmt.Sprintf("%s; %s", text, maybeStored)
+	if e.mayHaveStored() {
+		text = fmt.Sprintf("%s; %s", text, ErrMaybeStored)
 	}
 
 	return text
 }
 
-// Is matches ErrNotFound for a 404 with an empty body, and ErrUnauthorized for a 401. A 404 with a
-// body is an unknown path or a proxy's page, not a record that is gone.
+// mayHaveStored reports whether the failed call is a create that the API can have carried out: a 4xx
+// and a 501 refuse it, any other status leaves it open.
+func (e *APIError) mayHaveStored() bool {
+	refused := (e.StatusCode >= http.StatusBadRequest && e.StatusCode < http.StatusInternalServerError) || e.StatusCode == http.StatusNotImplemented
+
+	return e.Method == http.MethodPost && !refused
+}
+
+// Is matches ErrNotFound for a 404 with an empty body, ErrUnauthorized for a 401, and ErrMaybeStored
+// for a create that was not refused. A 404 with a body is an unknown path or a proxy's page, not a
+// record that is gone.
 func (e *APIError) Is(target error) bool {
 	switch target {
 	case ErrNotFound:
 		return e.StatusCode == http.StatusNotFound && len(e.Messages) == 0 && e.Text == "" && e.cause == nil
 	case ErrUnauthorized:
 		return e.StatusCode == http.StatusUnauthorized
+	case ErrMaybeStored:
+		return e.mayHaveStored()
 	}
 
 	return false
@@ -148,10 +156,18 @@ func newAPIError(method, path string, status int, body []byte, hide func(string)
 	return apiErr
 }
 
-// shorten puts text on one line and cuts one longer than textShown characters to that many,
-// followed by "...".
+// shorten puts text on one line, its control characters as spaces, and cuts one longer than
+// textShown characters to that many, followed by "...".
 func shorten(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
+	spaced := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+
+		return r
+	}, text)
+
+	text = strings.Join(strings.Fields(spaced), " ")
 	runes := []rune(text)
 	if len(runes) <= textShown {
 		return text

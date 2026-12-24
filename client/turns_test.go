@@ -290,7 +290,7 @@ func TestRateLimit_TheCallsForZonesAndForRecordsWaitTogether(t *testing.T) {
 			case path == "/api/dns_zones/z":
 				return stubResponse(http.StatusOK, nil, `{"dns_zone":{"id":"z","records":[]}}`)
 			default:
-				return stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r"}}`)
+				return stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}}`)
 			}
 		})
 		client := newClockedClient(t, api)

@@ -22,14 +22,14 @@ type recordBody struct {
 
 // Get returns a record.
 func (a *RecordsArea) Get(ctx context.Context, zoneID, recordID string) (*models.Record, error) {
-	return callFor[*models.Record](ctx, a.client, http.MethodGet, recordPath(zoneID, recordID), nil, nil, recordKey, "id")
+	return callFor[*models.Record](ctx, a.client, http.MethodGet, recordPath(zoneID, recordID), nil, nil, recordKey)
 }
 
 // Create adds a record, also when the zone holds an equal one, and returns it as the API stored
-// it. An error that ends with the advice to read the zone means the API may have stored the
+// it. An error for which errors.Is(err, ErrMaybeStored) holds means the API may have stored the
 // record. Package normalize gives the form of a name and a value to send.
 func (a *RecordsArea) Create(ctx context.Context, zoneID string, record models.RecordCreate) (*models.Record, error) {
-	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, recordBody{Record: record}, recordKey, "id")
+	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, recordBody{Record: record}, recordKey)
 }
 
 // Update changes the fields of a record that change sets.

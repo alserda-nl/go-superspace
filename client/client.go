@@ -100,8 +100,8 @@ func WithMaxRetries(maxRetries int) Option {
 }
 
 // WithRetryWait sets the wait after a call's first 5xx, 200 milliseconds by default; 0 tries again
-// at once. It doubles per retry, 5 seconds at most, plus or minus 20 percent. A Retry-After of up
-// to a minute replaces it, with up to 20 percent on top.
+// at once. It doubles per retry, 5 seconds at most, plus or minus 20 percent. A longer Retry-After,
+// of up to a minute, is waited instead, with up to 20 percent on top.
 func WithRetryWait(wait time.Duration) Option {
 	return func(c *config) { c.retryWait = wait }
 }
