@@ -66,9 +66,10 @@ jobs:
           TAG: ${{ needs.determine-tag.outputs.tag }}
         run: |
           # A run started again after a version holds its commit would give old code a newer version.
-          released="$(git tag --contains HEAD)"
+          # A release that failed is finished by running only the failed jobs again, which skips this job.
+          released="$(git tag --contains HEAD --list 'v*')"
           if [ -n "$released" ]; then
-            echo "A version already holds this commit: $(echo $released). To finish a release, run only the failed jobs again." >&2
+            echo "A version already holds this commit: $(echo $released). One without a release gets it with: gh release create <tag>" >&2
             exit 1
           fi
 
