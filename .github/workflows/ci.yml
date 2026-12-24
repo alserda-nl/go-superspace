@@ -6,15 +6,23 @@ on:
   pull_request:
 
 # One run at a time per pull request and on main: a new push to a pull request cancels its run in
-# progress, while a run on main finishes.
+# progress, while a run on main, which tags and releases, finishes. A run on main that still waits
+# gives way to a newer one, whose version then holds both merges.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Read-only unless a job says otherwise: only create-tag and create-release write.
 permissions:
   contents: read
 
 jobs:
+  determine-tag:
+    name: Calculate tag
+    uses: ./.github/workflows/release-tag.yml
+    permissions:
+      contents: read
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -39,3 +47,51 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make cover
+
+  create-tag:
+    needs: [determine-tag, lint, test]
+    if: "${{ github.ref_name == 'main' }}"
+    name: Create tag on GitHub
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag, for the check that follows.
+          fetch-depth: 0
+
+      - name: Create and push tag
+        env:
+          TAG: ${{ needs.determine-tag.outputs.tag }}
+        run: |
+          # A run started again after a version holds its commit would give old code a newer version.
+          released="$(git tag --contains HEAD)"
+          if [ -n "$released" ]; then
+            echo "A version already holds this commit: $(echo $released). To finish a release, run only the failed jobs again." >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG"
+          git push origin "$TAG"
+
+  create-release:
+    needs: [determine-tag, create-tag]
+    if: "${{ github.ref_name == 'main' }}"
+    name: Create GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
+        with:
+          tag_name: ${{ needs.determine-tag.outputs.tag }}
+          name: ${{ needs.determine-tag.outputs.tag }}
+          generate_release_notes: false
+          body: |
+            ## Changes since ${{ needs.determine-tag.outputs.previous_tag }}
+
+            ${{ needs.determine-tag.outputs.changelog }}
