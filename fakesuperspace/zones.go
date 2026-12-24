@@ -22,7 +22,7 @@ func (s *Server) listZones(w http.ResponseWriter, r *http.Request) {
 		return cmp.Or(cmp.Compare(plain.Replace(a.Name), plain.Replace(b.Name)), cmp.Compare(a.Name, b.Name))
 	})
 
-	// The API gives 50 zones a page when none is asked for, and 100 at most.
+	// The API gives 50 zones a page when none is asked for, and 100 at most by its documentation.
 	perPage := min(positive(r.URL.Query().Get("per_page"), 50), 100)
 	page := positive(r.URL.Query().Get("page"), 1)
 	// The page is capped first, so a huge number cannot overflow.
@@ -39,6 +39,8 @@ func (s *Server) readZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The records come in the order they were made, which is the fake's own rule: the API returns them in no
+	// order to rely on.
 	writeJSON(w, http.StatusOK, map[string]any{"dns_zone": found})
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alserda-nl/go-superspace/models"
+	"github.com/alserda-nl/go-superspace/normalize"
 )
 
 // zone is a zone as the API's JSON shows it.
@@ -79,10 +80,18 @@ func (z *zone) aliasClash(added *storedRecord) bool {
 	})
 }
 
+// holdsAddress reports whether an A record is on this name.
+func (z *zone) holdsAddress(name *string) bool {
+	return name != nil && slices.ContainsFunc(z.Records, func(other *storedRecord) bool {
+		return other.Name != nil && *other.Name == *name && other.Type == models.TypeA
+	})
+}
+
 // newRecord returns the record a create makes in z, or the texts and code of its refusal.
 // The order of the texts is the fake's own rule: the record type's first, then the TTL's, the value's and any other.
 func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	added := &storedRecord{Name: storedName(z.Name, sent["name"])}
+	// The API's TTL for a record created without one.
 	added.TTL = 14400
 
 	// A create checks every field its type needs, so one that is not sent counts as sent empty.
@@ -94,6 +103,11 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	}
 
 	problems, code := added.setType(fields["record_type"])
+	// The API looks at a Flatten's name before its type. Looking only at an A record is the fake's own rule.
+	clash := added.Type == models.TypeFlatten && z.holdsAddress(added.Name)
+	if clash {
+		problems = nil
+	}
 	problems = append(problems, added.apply(fields)...)
 
 	tooLong := func(label string) bool {
@@ -103,8 +117,8 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	if added.Name != nil && slices.ContainsFunc(strings.Split(*added.Name, "."), tooLong) {
 		problems = append(problems, "The domain name is not valid\r")
 	}
-	// A type that cannot be created is not also refused for a clash of names: the fake's own rule.
-	if added.Type.Creatable() && z.aliasClash(added) {
+	// Answering for the type alone for any other type that cannot be created is the fake's own rule.
+	if clash || added.Type.Creatable() && z.aliasClash(added) {
 		problems = append(problems, "The record with the same name already exists.\r")
 	}
 
@@ -112,6 +126,7 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 }
 
 // storedName returns the name as the API stores it in the zone, or nil without one.
+// Cutting the zone's name only when it is written in the same capitals, and only once, are the fake's own rules.
 func storedName(zoneName string, sent any) *string {
 	name, ok := sent.(string)
 	if !ok {
@@ -156,8 +171,8 @@ func (r *storedRecord) setType(sent any) ([]string, string) {
 }
 
 // change applies the fields sent to r, or returns what refuses them and leaves r as it was.
-// A name or a type in fields is ignored. Checking only the fields sent, and accepting a change
-// without any field, are the fake's own rules.
+// A name or a type in fields is ignored. Checking only the fields sent is the fake's own rule.
+// So is the 202 for a change of only a field the fake does not know; one without any field is a 400, as the API's.
 func (r *storedRecord) change(fields map[string]any) []string {
 	draft := *r
 	problems := draft.apply(fields)
@@ -261,10 +276,22 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 	}
 
 	if r.Type == models.TypeSVCB || r.Type == models.TypeHTTPS {
+		_, sentValue := fields["value"]
 		_, sentPriority := fields["priority"]
-		r.Value, r.Priority = tidyService(value, r.Priority, sentPriority)
+		// Refusing this for a change is the fake's own rule; the API's answer is known for a create.
+		if number, ok := numberInFront(value); ok && sentValue && sentPriority && r.Priority != nil && *r.Priority != number {
+			return []string{fmt.Sprintf("Value priority in value (%d) conflicts with priority (%d)", number, *r.Priority)}
+		}
+		value, r.Priority = tidyService(value, r.Priority, sentPriority && !sentValue)
+		r.Value = normalize.Value(r.Type, value)
 
 		return nil
+	}
+
+	if r.Type == models.TypeTLSA {
+		if problems := checkTLSA(value); len(problems) > 0 {
+			return problems
+		}
 	}
 
 	tidied, problem := tidyValue(r.Type, value)
@@ -275,6 +302,37 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 	r.Value = tidied
 
 	return nil
+}
+
+// checkTLSA returns what is wrong with a TLSA value: usage, selector, matching type and data.
+func checkTLSA(value string) []string {
+	parts := strings.Fields(value)
+	// Refusing more than four parts as it does fewer is the fake's own rule.
+	if len(parts) != 4 {
+		return []string{"Value must be usage selector matching-type certificate-data, e.g. 3 1 1 <hex>"}
+	}
+
+	var problems []string
+	within := func(part string, highest int, text string) {
+		if number, err := strconv.Atoi(part); err != nil || number < 0 || number > highest {
+			problems = append(problems, text)
+		}
+	}
+	within(parts[0], 3, "Value usage must be 0-3")
+	within(parts[1], 1, "Value selector must be 0-1")
+	within(parts[2], 2, "Value matching type must be 0-2")
+
+	// The length for matching type 2, a data text next to a usage, selector or matching-type text, and refusing
+	// non-hexadecimal data under matching types 0 and 2 are the fake's own rules.
+	length := map[string]int{"1": 64, "2": 128}[parts[2]]
+	switch {
+	case strings.Trim(parts[3], "0123456789abcdefABCDEF") != "":
+		problems = append(problems, "Value certificate data must be hexadecimal")
+	case length != 0 && len(parts[3]) != length:
+		problems = append(problems, fmt.Sprintf("Value certificate data must be %d hex characters for matching type %s", length, parts[2]))
+	}
+
+	return problems
 }
 
 // tidyValue returns a value that is not blank as the API stores it, or why it refuses it.
@@ -329,16 +387,23 @@ func tidyHost(value string) (string, string) {
 	return host, ""
 }
 
+// numberInFront returns the number an SVCB or HTTPS value starts with, if it has one.
+func numberInFront(value string) (int, bool) {
+	first, _, _ := strings.Cut(value, " ")
+	number, err := strconv.Atoi(first)
+
+	return number, err == nil
+}
+
 // tidyService returns an SVCB or HTTPS value with its number in front, and that number as the priority.
 // A priority goes in front of a value sent without a number, and replaces the number when sent alone.
-// The fake's own rules: a priority sent beside a number wins, and a value with neither stays as it is.
-func tidyService(value string, priority *int, sentPriority bool) (string, *int) {
-	first, rest, _ := strings.Cut(value, " ")
-	number, err := strconv.Atoi(first)
-	inFront := err == nil
+// A value with neither stays as it is: the fake's own rule.
+func tidyService(value string, priority *int, priorityAlone bool) (string, *int) {
+	number, inFront := numberInFront(value)
+	_, rest, _ := strings.Cut(value, " ")
 
 	switch {
-	case priority != nil && inFront && sentPriority:
+	case priority != nil && inFront && priorityAlone:
 		return fmt.Sprintf("%d %s", *priority, rest), priority
 	case priority != nil && !inFront:
 		return fmt.Sprintf("%d %s", *priority, value), priority
@@ -357,17 +422,29 @@ func (r *storedRecord) checkRequired(fields map[string]any) []string {
 			problems = append(problems, text)
 		}
 	}
+	// A priority and a port are numbers of 16 bits. Accepting an SVCB or HTTPS number in front of the value, or
+	// priority, outside that range is the fake's own rule.
+	addBounds := func(field string, number *int, name string) {
+		add(field, number != nil && *number < 0, fmt.Sprintf("%s must be greater than or equal to 0", name))
+		add(field, number != nil && *number > math.MaxUint16, fmt.Sprintf("%s must be less than 65536", name))
+	}
 
 	switch r.Type {
 	case models.TypeMX:
 		add("priority", r.Priority == nil, "Priority is not a number")
+		addBounds("priority", r.Priority, "Priority")
 	case models.TypeSRV:
 		add("priority", r.Priority == nil, "Priority is not a number")
+		addBounds("priority", r.Priority, "Priority")
 		add("weight", r.Weight == nil, "Weight is not a number")
+		add("weight", r.Weight != nil && *r.Weight < 0, "Weight must be greater than or equal to 0")
 		add("weight", r.Weight != nil && *r.Weight > 100, "Weight must be less than 101")
 		add("port", r.Port == nil, "Port is not a number")
+		// Refusing a port below zero is the fake's own rule.
+		addBounds("port", r.Port, "Port")
 	case models.TypeCAA:
 		add("flags", r.Flags == nil, "Flags is not a number")
+		add("flags", r.Flags != nil && *r.Flags < 0, "Flags must be greater than or equal to 0")
 		add("record_tag", r.Tag == nil || strings.TrimSpace(*r.Tag) == "", "Record tag can't be blank")
 	}
 

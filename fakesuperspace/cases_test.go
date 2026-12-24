@@ -159,7 +159,7 @@ func readZoneRecords(t *testing.T, fake *fakesuperspace.Server, zoneID string) [
 	return records
 }
 
-// assertHolds requires every field of expected to be present in actual and equal to it.
+// assertHolds requires every field of expected in actual, and null for each field only some types have that it lacks.
 func assertHolds(t *testing.T, expected map[string]any, actual any) {
 	t.Helper()
 
@@ -169,9 +169,16 @@ func assertHolds(t *testing.T, expected map[string]any, actual any) {
 	fields, ok := actual.(map[string]any)
 	require.True(t, ok, "not an object: %v", actual)
 
-	for name, value := range decode(t, string(encoded)) {
+	wanted := decode(t, string(encoded))
+	for name, value := range wanted {
 		require.Contains(t, fields, name)
 		assert.Equal(t, value, fields[name], name)
+	}
+
+	for _, name := range []string{"priority", "weight", "port", "flags", "record_tag"} {
+		if _, listed := wanted[name]; !listed {
+			assert.Nil(t, fields[name], name)
+		}
 	}
 }
 

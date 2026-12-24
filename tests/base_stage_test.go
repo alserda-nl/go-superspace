@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -30,8 +29,8 @@ import (
 // The real API.
 const (
 	realEndpoint = "https://control.superspace.nl/api"
-	// tidyTimeout outlasts the client's wait after a 429.
-	tidyTimeout = 15 * time.Minute
+	// zoneTimeout bounds looking up the test zone and tidying it, and outlasts the client's wait after a 429.
+	zoneTimeout = 15 * time.Minute
 )
 
 // The test zone.
@@ -160,7 +159,7 @@ func openRealTarget() (target, error) {
 		return target{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), tidyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), zoneTimeout)
 	defer cancel()
 	zone, err := openTarget(ctx, apiClient, name)
 	if err != nil {
@@ -231,10 +230,8 @@ func newStage(t *testing.T) *stage {
 	} else {
 		fake := fakesuperspace.New(t)
 		seedMarked(fake, fakeZone)
-		endpoint, err := url.JoinPath(fake.URL, "api")
-		s.require.NoError(err)
 		s.target = target{
-			endpoint: endpoint,
+			endpoint: fake.Endpoint(),
 			label:    runLabel(),
 			fake:     fake,
 		}
@@ -327,7 +324,7 @@ func (s *stage) tidy() {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), tidyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), zoneTimeout)
 	defer cancel()
 
 	for _, record := range s.ownRecords(ctx) {

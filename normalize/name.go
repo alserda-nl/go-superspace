@@ -15,6 +15,10 @@ const maxLabel = 63
 // It refuses white space, a character outside ASCII, an empty or too long label, and a name the
 // API would store under another name.
 func Name(zone, name string) (string, error) {
+	if zoneName(zone) == "" {
+		return "", fmt.Errorf("name %q has no zone to go in: the zone's name is empty", name)
+	}
+
 	if strings.ContainsFunc(name, unicode.IsSpace) {
 		return "", fmt.Errorf("name %q holds white space", name)
 	}

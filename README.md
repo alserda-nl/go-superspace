@@ -1,6 +1,6 @@
 # go-superspace
 
-Go client for the DNS API of Superspace, a hosting platform. It reads zones and creates, reads, changes and deletes their records. Its runtime code depends on the Go standard library only.
+Go client for the DNS API of [Superspace](https://superspace.nl), a hosting platform. It reads zones and creates, reads, changes and deletes their records. Its runtime code depends on the Go standard library only. The module is not made or supported by Superspace; the API is described in [its documentation](https://docs.superspace.nl/en/api/dns).
 
 The module also ships `fakesuperspace`, an in-memory Superspace DNS API for tests, and `cases`, a table of requests with the answers the API gives them.
 
@@ -9,6 +9,14 @@ The module also ships `fakesuperspace`, an in-memory Superspace DNS API for test
 ```sh
 go get github.com/alserda-nl/go-superspace
 ```
+
+It needs the Go version that `go.mod` names, or a newer one.
+
+## An API key
+
+- A key is made in Superspace's dashboard, under My Settings, Developer, API keys; its value is shown once ([documentation](https://docs.superspace.nl/en/api/api-keys)).
+- By the API's documentation a key reaches every zone its user reaches, and can be limited to a list of IP addresses. There is no key for one zone and none that only reads, so keep it as you would a password.
+- The client sends the key as a bearer token, to the endpoint's scheme and host only.
 
 ## Usage
 
@@ -58,11 +66,11 @@ func main() {
 }
 ```
 
-The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its records and name servers), `Records.Get`, `Records.Create`, `Records.Update` and `Records.Delete`.
+The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its records and name servers), `Records.Get`, `Records.Create`, `Records.Update` and `Records.Delete`. Records of the types A, AAAA, CNAME, TXT, MX, SRV, CAA, NS, SVCB, HTTPS and TLSA can be created; `models.CreatableTypes` returns them. The module does not create or delete zones and does not manage DNSSEC.
 
-- `Zones.ByName` reads the whole list on every call and returns the list's entry, without records. With several names, call `Zones.List` once.
+- `Zones.List` reads the list once; `client.ZoneByName` picks a zone from it, so several names need one read.
+- `Zones.ByName` reads the whole list on every call and returns the list's entry, without records.
 - `Records.Create` adds a record also when the zone holds an equal one.
-- The key travels as a bearer token, to the endpoint's scheme and host only. An API key reaches every zone its user reaches, so keep it as you would a password.
 
 ## Options
 
@@ -77,38 +85,56 @@ client.New(key,
 )
 ```
 
-After a 429 the client tries the refused request again, a POST too: after 1 second, doubled up to a minute, plus or minus 20 percent, or after a longer `Retry-After`, with up to 20 percent on top. The client's other requests wait until it gets another answer than a 429; at most one that was about to be sent goes first.
+### When the API refuses a request for now (a 429)
 
-Once these waits add up to 11 minutes, with nothing but 429s between them, the client gives up: that call fails with the 429, and so does each later one that gets a 429, until the API answers something else or 11 minutes have passed since the last request the client waited for. A 429 whose `Retry-After` asks for more than the time that is left is not waited for: it comes back once no other refused request is being waited for. The 11 minutes outlast the 10 minutes in which the API's documentation counts its limit of 600 requests. `WithRateLimitTimeout` sets another time, or 0 to get the first 429 back at once. A call's context ends its wait.
+- The client waits and sends the refused request again, a create too. The wait grows with every 429 in a row, up to a cap, and follows a longer `Retry-After`; one that asks for more than is left of the time below returns the 429.
+- While it waits, the client's other requests wait with it, so one refusal does not become many.
+- `WithRateLimitTimeout` bounds the waits while the API answers nothing but 429: once they add up to it, the call fails with the 429, and so does each later call that gets one. It bounds the waits, not the attempts; a call's context bounds the whole call and ends a wait.
+- The waits are added up from zero again when the API answers something else, or that long after the last refused attempt the client waited for.
+- The default outlasts the 10 minutes in which the API's documentation counts its limit of 600 requests. `WithRateLimitTimeout(0)` returns the first 429 at once.
 
-An answer of 500, 502, 503 or 504 is tried again at most 3 times, after 200 milliseconds doubled up to 5 seconds, plus or minus 20 percent, or after a `Retry-After` of up to a minute, with up to 20 percent on top; one that asks for more returns the answer at once. `WithMaxRetries(0)` turns off every retry, the one after a 429 included.
+### When the API fails (a 500, 502, 503 or 504)
 
-- A POST is not tried again after one of these, as the API may have stored the record: read the zone before creating it again. The error of a create says so whenever that can be: after a 5xx other than 501, no answer, a redirect, or a success the client cannot read.
-- A change or a delete that fails with a 5xx or without an answer may have gone through. When a delete did and is tried again, it can end in `client.ErrNotFound`.
-- The client does not try a connection error again. Go's own transport can resend a read when a kept connection has closed.
-- One attempt may take a minute, from sending it to the end of its answer.
+- A read, a change and a delete are sent again, at most `WithMaxRetries` times. The wait starts at `WithRetryWait` and doubles up to a cap; a `Retry-After` can lengthen it, and one that asks for more than the client waits returns the answer at once.
+- A create is not sent again, since the API may have stored the record. Its error then matches `client.ErrMaybeStored`: read the zone before creating the record again.
+- A change or a delete that fails this way may have been carried out. A delete that was, and is sent again, can end in `client.ErrNotFound`.
+- `WithMaxRetries(0)` turns off every retry, the one after a 429 included.
+- The client does not send a request again after a connection error. Go's own transport can resend a read when a kept connection has closed.
+- Every attempt has a time limit of its own, from sending it to the end of its answer.
 
-The logger gets one line per attempt with the call's number, the method, the path, the attempt's number, the duration and the status. A wait before another attempt logs one line at warn level, after a 429 with how much of the time is used and left. So does a give-up, when the API asks for a longer wait than the client makes or the time for 429s is used up, and an answer whose body is cut off after a minute. A line never holds a header or a body. An attempt that got no answer, a 429 or a 5xx other than 501 logs at warn level, every other one at debug level.
+### Logging
 
-`WithHTTPClient` sends through a copy of your `http.Client`, with its transport as you set it up. A `Timeout` on that client also cuts a wait after a 429. Its `CheckRedirect` is asked after the client's own two checks and then decides alone, without Go's stop after 10 redirects. Without a transport of your own the client sends through a copy of Go's default transport that checks an HTTP/2 connection with a ping after 15 seconds of silence.
+`WithLogger` gets a line per attempt: the call's number, the method, the path, the attempt's number, the duration, and the status or the error. A line never holds a header or a body.
+
+- Debug: an attempt that got an answer other than a 429 or a 5xx, or got a 501.
+- Warn: an attempt without an answer, with a 429 or with a 5xx other than 501; a wait before another attempt; a call that waits behind another call's 429; a give-up; an answer whose body could not be read whole.
+
+### Your own http.Client
+
+`WithHTTPClient` sends through a copy of your `http.Client`, with its transport as you set it up.
+
+- A `Timeout` on that client also cuts a wait after a 429.
+- Its `CheckRedirect` is asked after the client's own two checks and then decides alone.
+- Without a transport of your own the client sends through a copy of Go's default transport that checks an idle HTTP/2 connection with a ping.
 
 ## Errors
 
-Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a record's ID or a zone's records, is an error too.
+Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a record's ID or a zone's records, is an error too. A record in an answer that lacks its ID, its type, its name, its value, its TTL or its `site` is an error as well: the API has no version, so a renamed field has to fail and not read as something else.
 
 A redirect is followed only to the endpoint's scheme and host, and only when it keeps the method: after a 301, 302 or 303 Go would send a POST, PATCH or DELETE on as a GET, and the key goes to no other host. A redirect the client does not follow is a `*client.APIError` too, with the redirect's status and the reason.
 
 | Match with `errors.Is` | When |
 |---|---|
-| `client.ErrNotFound` | a 404 with an empty body: the API does not know the ID. A 404 with a body, from an unknown path or a proxy, does not match |
+| `client.ErrNotFound` | a 404 with an empty body: the API does not know the ID or, by its documentation, the key cannot reach it. A 404 with a body, from an unknown path or a proxy, does not match |
 | `client.ErrUnauthorized` | a 401 |
-| `client.ErrZoneNotFound`, `client.ErrAmbiguousZone` | `Zones.ByName` found no zone, or more than one |
-| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`; nothing is sent |
+| `client.ErrMaybeStored` | a create failed after its request left and was not refused with a 4xx or a 501: the API may have stored the record |
+| `client.ErrZoneNotFound`, `client.ErrAmbiguousZone` | `Zones.ByName` or `client.ZoneByName` found no zone, or more than one |
+| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`, or holds `/` or `\`; nothing is sent |
 | `client.ErrInvalidConfig` | `client.New` got a key or an option it cannot use, such as an empty key or an `http` endpoint on another machine |
 
 ## Comparing names and values
 
-The API can return a name or a value in another form than the one sent. Package `normalize` gives the form to send and compares what comes back.
+The API can return a name or a value in another form than the one sent: it cuts the zone's name from a record's name and the dot after a host name, and adds a dot to the target of an SVCB or HTTPS value. Package `normalize` gives the form to send and says whether two names, values or records mean the same.
 
 ```go
 name, err := normalize.Name("example.com", "WWW.Example.com.") // "www"
@@ -117,6 +143,8 @@ full := normalize.FQDN("example.com", "www")                    // "www.example.
 equal := normalize.SameRecord("example.com", wanted, actual)     // TTLs are not compared
 ```
 
+The API also drops quotes around a TXT value and white space at its ends, and puts the priority in front of an SVCB or HTTPS value sent without its number. `normalize.Value` leaves such a value as it is, and `SameValue` counts it as different from what the API stored. A TLSA value comes back in lower case with single spaces, which `SameValue` counts as the same.
+
 ## Testing against the fake
 
 ```go
@@ -124,7 +152,7 @@ func TestSomething(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zone := fake.SeedZone("example.com")
 
-	apiClient, err := client.New(fakesuperspace.APIKey, client.WithEndpoint(fake.URL+"/api"))
+	apiClient, err := client.New(fakesuperspace.APIKey, client.WithEndpoint(fake.Endpoint()))
 	// ...
 }
 ```
@@ -133,6 +161,8 @@ The fake keeps zones and records in memory and stops when the test ends. `SeedRe
 
 ## Testing against a test zone
 
+The tests in `tests/` read as given, when, then: a `<subject>_test.go` holds the scenarios and its `<subject>_stage_test.go` the steps.
+
 The end-to-end tests in `tests/` run against the fake. `make test-zone` runs them against the real API, in one zone:
 
 - `SUPERSPACE_API_KEY` holds an API key that can write in the zone.
@@ -140,19 +170,20 @@ The end-to-end tests in `tests/` run against the fake. `make test-zone` runs the
 - The zone holds a TXT record named `_superspace-test-zone` with the zone's name as its value.
 - The target sets `SUPERSPACE_REAL_API=1`; without that switch the tests use the fake, whatever else is set.
 
-An API key reaches every zone its user reaches, so the marker record is what keeps the tests out of other zones. The first line of a run's output names the API and the zone it uses.
+By the API's documentation a key reaches every zone its user reaches, so the marker record is what keeps the tests out of other zones. The first line of a run's output names the API and the zone it uses.
 
 - Every record the tests make has the run's label in its name or its value, such as `t-0a1b2c`, new for every run.
 - They never change or delete a record that was in the zone before they started, and check at the end of each test that the zone holds what it held before.
 - They refuse to start in a zone that holds records with such a label. After a run that was cut off, delete those records first.
-- A run uses most of the 600 requests in 10 minutes that the API's documentation allows.
+- A run can use up the API's request limit, so leave time between two runs.
 
 ## Development
 
 ```sh
-make lint   # golangci-lint, the version pinned in the Makefile
-make test   # every test, with the race detector
-make cover  # every test, and how much of the code they cover
+make install-golangci  # the golangci-lint version the Makefile names
+make lint
+make test              # every test, with the race detector
+make cover             # every test, and how much of the code they cover
 ```
 
 ## Versioning

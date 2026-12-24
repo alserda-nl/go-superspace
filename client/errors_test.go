@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,14 +77,14 @@ func TestAPIError(t *testing.T) {
 			body:         "HTTP Token: Access denied.\n",
 			text:         "HTTP Token: Access denied.",
 			unauthorized: true,
-			expected:     "superspace: GET /api/dns_zones/z: 401 Unauthorized: HTTP Token: Access denied.",
+			expected:     "superspace: GET /api/dns_zones/z: 401 Unauthorized: HTTP Token: Access denied.: the API key was refused",
 		},
 		{
 			name:        "an unknown ID",
 			status:      http.StatusNotFound,
 			contentType: "text/html",
 			notFound:    true,
-			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know an ID in this path, or the endpoint is wrong",
+			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know an ID in this path, or by its documentation the key cannot reach it, or the endpoint ENDPOINT is wrong",
 		},
 		{
 			name:        "an unknown ID with white space",
@@ -106,7 +107,7 @@ func TestAPIError(t *testing.T) {
 			contentType: "application/json",
 			body:        `{"status":404,"error":"Not Found"}`,
 			messages:    []string{"Not Found"},
-			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know this path; check the endpoint, https://control.superspace.nl/api by default",
+			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: the API does not know this path; check the endpoint ENDPOINT",
 		},
 		{
 			name:        "a 404 of an unknown shape",
@@ -114,6 +115,7 @@ func TestAPIError(t *testing.T) {
 			contentType: "application/json",
 			body:        `{}`,
 			text:        "{}",
+			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: {}",
 		},
 		{
 			name:        "a 404 page",
@@ -121,6 +123,7 @@ func TestAPIError(t *testing.T) {
 			contentType: "text/html",
 			body:        "<html>gone</html>",
 			text:        "<html>gone</html>",
+			expected:    "superspace: GET /api/dns_zones/z: 404 Not Found: <html>gone</html>: the API does not know this path; check the endpoint ENDPOINT",
 		},
 		{
 			name:        "no access",
@@ -156,11 +159,12 @@ func TestAPIError(t *testing.T) {
 				Code:       testCase.code,
 				Text:       testCase.text,
 				Attempts:   1,
+				endpoint:   schemeHostAndPath(client.endpoint),
 			}, actual)
 			assert.Equal(t, testCase.notFound, errors.Is(err, ErrNotFound), "errors.Is(err, ErrNotFound)")
 			assert.Equal(t, testCase.unauthorized, errors.Is(err, ErrUnauthorized), "errors.Is(err, ErrUnauthorized)")
 			if testCase.expected != "" {
-				assert.EqualError(t, err, testCase.expected)
+				assert.EqualError(t, err, strings.ReplaceAll(testCase.expected, "ENDPOINT", schemeHostAndPath(client.endpoint)))
 			}
 		})
 	}
@@ -251,6 +255,7 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 			_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 			assert.EqualError(t, err, testCase.expected)
+			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 			assert.Equal(t, 1, requests)
 		})
 	}
@@ -270,6 +275,7 @@ func TestAPIError_PutsItsPartsInOneOrder(t *testing.T) {
 
 	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable: busy; try later: unexpected EOF (overloaded) (after 2 attempts); the API asks to wait 2m0s, and the client waits at most 1m0s; the API may have stored the record, so read the zone before creating it again")
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.ErrorIs(t, err, ErrMaybeStored)
 }
 
 func TestWithoutURL_DropsTheLayersOnTop(t *testing.T) {
@@ -322,4 +328,206 @@ func TestWithoutURL_DropsTheLayersOnTop(t *testing.T) {
 			assert.EqualError(t, actual, testCase.expected)
 		})
 	}
+}
+
+func TestAPIError_PrintsItsMessagesShortenedAndWithoutControlCharacters(t *testing.T) {
+	message := fmt.Sprintf("a\nb\tc\x1b[31md %s", strings.Repeat("x", 1000))
+	apiErr := &APIError{
+		Method:     http.MethodGet,
+		Path:       "/api/dns_zones",
+		StatusCode: http.StatusUnprocessableEntity,
+		Messages:   []string{message},
+	}
+
+	actual := apiErr.Error()
+
+	expected := fmt.Sprintf("superspace: GET /api/dns_zones: 422 Unprocessable Entity: a b c [31md %s...", strings.Repeat("x", textShown-12))
+	assert.Equal(t, expected, actual)
+	assert.Equal(t, []string{message}, apiErr.Messages)
+}
+
+func TestAPIError_SaysWhenAChangeOrADeleteMayBeCarriedOut(t *testing.T) {
+	cases := []struct {
+		name     string
+		method   string
+		status   int
+		expected string
+	}{
+		{
+			name:     "a change answered 503",
+			method:   http.MethodPatch,
+			status:   http.StatusServiceUnavailable,
+			expected: "superspace: PATCH /p: 503 Service Unavailable; the API may have carried this out",
+		},
+		{
+			name:     "a delete answered 500",
+			method:   http.MethodDelete,
+			status:   http.StatusInternalServerError,
+			expected: "superspace: DELETE /p: 500 Internal Server Error; the API may have carried this out",
+		},
+		{
+			name:     "a change that was refused",
+			method:   http.MethodPatch,
+			status:   http.StatusUnprocessableEntity,
+			expected: "superspace: PATCH /p: 422 Unprocessable Entity",
+		},
+		{
+			name:     "a delete the API does not do",
+			method:   http.MethodDelete,
+			status:   http.StatusNotImplemented,
+			expected: "superspace: DELETE /p: 501 Not Implemented",
+		},
+		{
+			name:     "a read answered 503",
+			method:   http.MethodGet,
+			status:   http.StatusServiceUnavailable,
+			expected: "superspace: GET /p: 503 Service Unavailable",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := &APIError{
+				Method:     testCase.method,
+				Path:       "/p",
+				StatusCode: testCase.status,
+			}
+
+			assert.EqualError(t, err, testCase.expected)
+			assert.NotErrorIs(t, err, ErrMaybeStored)
+		})
+	}
+}
+
+func TestAPIError_SaysThatAnEarlierAttemptMayHaveRemovedTheRecord(t *testing.T) {
+	cases := []struct {
+		name  string
+		first int
+		// change says the call is a PATCH, a DELETE otherwise.
+		change   bool
+		expected string
+	}{
+		{
+			name:     "the earlier attempt was answered 503",
+			first:    http.StatusServiceUnavailable,
+			expected: "; an earlier attempt may have removed the record",
+		},
+		{
+			name:     "the earlier attempt was refused with a 429",
+			first:    http.StatusTooManyRequests,
+			expected: "",
+		},
+		{
+			name:     "a change, which removes no record",
+			first:    http.StatusServiceUnavailable,
+			change:   true,
+			expected: "; the API may have carried this out",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				answers := []*http.Response{
+					stubResponse(testCase.first, nil, ""),
+					stubResponse(http.StatusNotFound, nil, ""),
+				}
+				client := newStubbedClient(t, &recordingTransport{responses: answers}, WithRetryWait(0))
+
+				method := http.MethodDelete
+				if testCase.change {
+					method = http.MethodPatch
+				}
+
+				err := client.callWithoutResult(t.Context(), method, strings.Split("dns_zones/z/records/r", "/"), nil)
+
+				require.ErrorIs(t, err, ErrNotFound)
+				assert.EqualError(t, err, fmt.Sprintf("superspace: %s /api/dns_zones/z/records/r: 404 Not Found: the API does not know an ID in this path, or by its documentation the key cannot reach it, or the endpoint https://api.example.com/api is wrong (after 2 attempts)%s", method, testCase.expected))
+			})
+		})
+	}
+}
+
+func TestAPIError_SaysThatAChangeAnsweredA5xxMayBeCarriedOut(t *testing.T) {
+	cases := []struct {
+		name string
+		// statuses are the answers in turn; an attempt after the last one gets no connection.
+		statuses []int
+		expected string
+	}{
+		{
+			name:     "503, then a refused connection",
+			statuses: []int{http.StatusServiceUnavailable},
+			expected: "attempt 2, after a 503: dial tcp: connection refused; the API may have carried this out",
+		},
+		{
+			name:     "503, then 429 until the client gives up",
+			statuses: []int{http.StatusServiceUnavailable, http.StatusTooManyRequests},
+			expected: "429 Too Many Requests (after 2 attempts); the API asks to wait 1h0m0s, and the client waits at most 11m0s; the API may have carried this out",
+		},
+		{
+			name:     "503, then 422",
+			statuses: []int{http.StatusServiceUnavailable, http.StatusUnprocessableEntity},
+			expected: "422 Unprocessable Entity (after 2 attempts); the API may have carried this out",
+		},
+		{
+			name:     "501, which says the API cannot do it",
+			statuses: []int{http.StatusNotImplemented},
+			expected: "501 Not Implemented",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+				synctest.Test(t, func(t *testing.T) {
+					attempts := 0
+					client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+						if attempts == len(testCase.statuses) {
+							return nil, refusedDial()
+						}
+						status := testCase.statuses[attempts]
+						attempts++
+						header := http.Header{}
+						if status == http.StatusTooManyRequests {
+							header.Set("Retry-After", "3600")
+						}
+
+						return stubResponse(status, header, ""), nil
+					}), WithRetryWait(0))
+
+					err := client.callWithoutResult(t.Context(), method, []string{"dns_zones"}, nil)
+
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), testCase.expected)
+					assert.Equal(t, strings.HasSuffix(testCase.expected, maybeCarriedOut), strings.Contains(err.Error(), maybeCarriedOut))
+				})
+			}
+		})
+	}
+}
+
+func TestAPIError_PrintsItsCodeShortened(t *testing.T) {
+	code := fmt.Sprintf("a\nb\x1b%s", strings.Repeat("x", 5000))
+	apiErr := &APIError{
+		Method:     http.MethodGet,
+		Path:       "/p",
+		StatusCode: http.StatusUnprocessableEntity,
+		Code:       code,
+	}
+
+	actual := apiErr.Error()
+
+	assert.Equal(t, fmt.Sprintf("superspace: GET /p: 422 Unprocessable Entity (a b %s...)", strings.Repeat("x", textShown-4)), actual)
+	assert.Equal(t, code, apiErr.Code)
+}
+
+func TestShorten_CutsOnlyATextLongerThanItShows(t *testing.T) {
+	whole := strings.Repeat("x", textShown)
+
+	actual := shorten(whole)
+	cut := shorten(fmt.Sprintf("%sy", whole))
+
+	assert.Equal(t, whole, actual)
+	assert.Equal(t, fmt.Sprintf("%s...", whole), cut)
 }

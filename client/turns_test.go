@@ -290,7 +290,7 @@ func TestRateLimit_TheCallsForZonesAndForRecordsWaitTogether(t *testing.T) {
 			case path == "/api/dns_zones/z":
 				return stubResponse(http.StatusOK, nil, `{"dns_zone":{"id":"z","records":[]}}`)
 			default:
-				return stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r"}}`)
+				return stubResponse(http.StatusOK, nil, `{"dns_record":{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}}`)
 			}
 		})
 		client := newClockedClient(t, api)
@@ -397,7 +397,13 @@ func TestRateLimit_AContextEndsEveryWait(t *testing.T) {
 			name:     "after its own 429",
 			path:     "a",
 			timeout:  500 * time.Millisecond,
-			expected: "superspace: GET /api/a: waiting 1s to send it again after a 429: context deadline exceeded",
+			expected: "superspace: GET /api/a: waiting 1s to send it again after a 429: context deadline exceeded; the client waited 400ms in all while the API answered 429",
+		},
+		{
+			name:     "after it was refused again",
+			path:     "a",
+			timeout:  1500 * time.Millisecond,
+			expected: "superspace: GET /api/a: waiting 2s to send it again after a 429: context deadline exceeded (after 2 attempts); the client waited 1.3s in all while the API answered 429",
 		},
 		{
 			name:     "for its turn after its own 429, behind another refused request",
@@ -812,4 +818,63 @@ func sendMany(client *Client, goroutines, calls int) int {
 	all.Wait()
 
 	return int(failed.Load())
+}
+
+func TestRateLimit_LogsThatARequestWaitsForTheRefusedOne(t *testing.T) {
+	cases := []struct {
+		name string
+		// delay is how long after a the request b is asked for.
+		delay time.Duration
+	}{
+		{
+			name:  "asked for during the wait",
+			delay: 200 * time.Millisecond,
+		},
+		{
+			name:  "refused while the other one has the turn",
+			delay: time.Millisecond,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var output bytes.Buffer
+				api := newClockedAPI(func(_ string, nth int) *http.Response {
+					if nth == 1 {
+						return refusal()
+					}
+
+					return stubResponse(http.StatusOK, nil, "{}")
+				})
+				client := newClockedClient(t, api, WithLogger(slog.New(slog.NewTextHandler(&output, nil))))
+				var other sync.WaitGroup
+				other.Go(func() {
+					time.Sleep(testCase.delay)
+					assert.NoError(t, callOne(t.Context(), client, "b"))
+				})
+
+				err := callOne(t.Context(), client, "a")
+				other.Wait()
+
+				require.NoError(t, err)
+				assert.Contains(t, output.String(), `level=WARN msg="superspace request waits for the one that got a 429" call=2 method=GET path=/api/b`)
+				assert.NotContains(t, output.String(), `got a 429" call=1`)
+			})
+		})
+	}
+}
+
+func TestTurns_ForgetsTheRefusedRequestOnceItsTurnEnds(t *testing.T) {
+	turns := newTurns()
+	release, err := turns.keep(t.Context())
+	require.NoError(t, err)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	release()
+
+	assert.EqualError(t, turns.wait(ended), "waiting for its turn: context canceled")
+	assert.False(t, turns.kept.Load())
+	assert.NoError(t, turns.wait(t.Context()))
 }

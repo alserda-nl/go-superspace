@@ -1,3 +1,4 @@
+# Computes the next version tag, the previous one and the changelog, and creates nothing; ci.yml calls it.
 name: Release Tag
 
 on:

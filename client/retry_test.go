@@ -240,25 +240,45 @@ func TestRetryTransport_ClosesTheBodyItWouldSendAgainWhenTheWaitEnds(t *testing.
 	assert.True(t, again.closed.Load())
 }
 
-func TestRetryTransport_WaitsWhatTheAnswerAsksFor(t *testing.T) {
-	next := &recordingTransport{responses: []*http.Response{
-		stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {"0"}}, ""),
-		stubResponse(http.StatusOK, nil, ""),
-	}}
-	// The doubling wait would be 5 seconds: only the Retry-After's 0 fits the deadline.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://control.superspace.nl/api/dns_zones/z", nil)
-	require.NoError(t, err)
+func TestRetryTransport_ARetryAfterThatAsksForNothingKeepsTheBackoff(t *testing.T) {
+	cases := []struct {
+		name   string
+		header http.Header
+	}{
+		{
+			name: "no header",
+		},
+		{
+			name:   "a Retry-After of 0",
+			header: http.Header{"Retry-After": {"0"}},
+		},
+		{
+			name:   "a date already past",
+			header: http.Header{"Retry-After": {"Thu, 01 Jan 1970 00:00:00 GMT"}},
+		},
+	}
 
-	retries := newRetries(next, 3)
-	retries.firstWait = time.Hour
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var actual []time.Duration
+				retries := newRetries(roundTripFunc(func(*http.Request) (*http.Response, error) {
+					actual = append(actual, time.Since(start))
+					return stubResponse(http.StatusServiceUnavailable, testCase.header, ""), nil
+				}), 3)
+				retries.firstWait = 200 * time.Millisecond
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://control.superspace.nl/api/dns_zones/z", nil)
+				require.NoError(t, err)
 
-	response, err := retries.RoundTrip(request)
-	require.NoError(t, err)
+				response, err := retries.RoundTrip(request)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
 
-	assert.Equal(t, http.StatusOK, response.StatusCode)
-	assert.Len(t, next.requests, 2)
+				assert.Equal(t, []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond, 1400 * time.Millisecond}, actual)
+			})
+		})
+	}
 }
 
 func TestRetryTransport_ReturnsTheAnswerAtOnceAfterALongRetryAfter(t *testing.T) {
@@ -356,7 +376,7 @@ func TestRetryTransport_NamesALaterAttemptThatGotNoAnswer(t *testing.T) {
 				err := client.callWithoutResult(t.Context(), http.MethodGet, []string{"dns_zones"}, nil)
 
 				assert.ErrorIs(t, err, io.EOF)
-				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones: attempt 2, after a %d: EOF", status))
+				assert.EqualError(t, err, fmt.Sprintf("superspace: GET /api/dns_zones: attempt 2, after a %d: the connection closed before an answer came: EOF", status))
 			})
 		})
 	}
@@ -401,6 +421,12 @@ func TestRetryTransport_ServerErrorWait(t *testing.T) {
 			expected:   7700 * time.Millisecond,
 		},
 		{
+			name:       "a Retry-After shorter than the backoff leaves the backoff",
+			retry:      4,
+			retryAfter: "1",
+			expected:   1600 * time.Millisecond,
+		},
+		{
 			name:       "a Retry-After of a minute is waited for",
 			retry:      1,
 			retryAfter: "60",
@@ -414,10 +440,10 @@ func TestRetryTransport_ServerErrorWait(t *testing.T) {
 			tooLong:    true,
 		},
 		{
-			name:       "a Retry-After date in the past is no wait",
+			name:       "a Retry-After date in the past leaves the client's own wait",
 			retry:      1,
 			retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT",
-			expected:   0,
+			expected:   200 * time.Millisecond,
 		},
 		{
 			name:       "a Retry-After below zero is ignored",
@@ -511,9 +537,8 @@ func TestRetryTransport_WaitsWithinTwentyPercent(t *testing.T) {
 func TestRetryAfter_ReadsAFutureDate(t *testing.T) {
 	date := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
 
-	actual, ok := retryAfter(date)
+	actual := retryAfter(date)
 
-	assert.True(t, ok)
 	assert.InDelta(t, float64(time.Minute), float64(actual), float64(2*time.Second))
 }
 
@@ -628,7 +653,25 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 			name:     "a DELETE whose answer did not come",
 			method:   http.MethodDelete,
 			failure:  io.ErrUnexpectedEOF,
-			expected: "superspace: DELETE /api/dns_zones/z/records: unexpected EOF",
+			expected: "superspace: DELETE /api/dns_zones/z/records: unexpected EOF; the API may have carried this out",
+		},
+		{
+			name:     "a PATCH whose answer did not come",
+			method:   http.MethodPatch,
+			failure:  io.ErrUnexpectedEOF,
+			expected: "superspace: PATCH /api/dns_zones/z/records: unexpected EOF; the API may have carried this out",
+		},
+		{
+			name:     "a PATCH that reached no server",
+			method:   http.MethodPatch,
+			failure:  refusedDial(),
+			expected: "superspace: PATCH /api/dns_zones/z/records: dial tcp: connection refused",
+		},
+		{
+			name:     "a GET whose connection closed without an answer",
+			method:   http.MethodGet,
+			failure:  io.EOF,
+			expected: "superspace: GET /api/dns_zones/z/records: the connection closed before an answer came: EOF",
 		},
 	}
 
@@ -642,6 +685,7 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 
 			require.ErrorIs(t, err, testCase.failure)
 			assert.EqualError(t, err, testCase.expected)
+			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
 		})
 	}
 }
@@ -707,7 +751,8 @@ func TestCall_ACreateCutOffByItsContextSaysTheRecordMayBeStored(t *testing.T) {
 
 				require.ErrorIs(t, err, context.Canceled)
 				require.ErrorIs(t, err, testCase.cause)
-				assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", maybeStored)), "the error should end with the advice: %s", err)
+				assert.ErrorIs(t, err, ErrMaybeStored)
+				assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", ErrMaybeStored)), "the error should end with the advice: %s", err)
 			})
 		}
 	}
@@ -721,7 +766,8 @@ func TestCall_ACreateAnsweredARedirectThatCannotBeReadSaysTheRecordMayBeStored(t
 	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 	require.ErrorContains(t, err, "failed to parse Location header")
-	assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", maybeStored)), "the error should end with the advice: %s", err)
+	assert.ErrorIs(t, err, ErrMaybeStored)
+	assert.True(t, strings.HasSuffix(err.Error(), fmt.Sprintf("; %s", ErrMaybeStored)), "the error should end with the advice: %s", err)
 }
 
 func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testing.T) {
@@ -754,7 +800,8 @@ func TestCall_ACreateCutOffWhileItWaitsAfterA429SaysNothingOfTheRecord(t *testin
 
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.ErrorContains(t, err, "after a 429")
-				assert.NotContains(t, err.Error(), maybeStored, "a 429 refuses the create")
+				assert.NotContains(t, err.Error(), ErrMaybeStored.Error(), "a 429 refuses the create")
+				assert.NotErrorIs(t, err, ErrMaybeStored)
 				assert.Len(t, next.requests, len(testCase.responses))
 			})
 		})
@@ -773,6 +820,8 @@ func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {
 	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
 	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored the record, so read the zone before creating it again")
+	assert.ErrorIs(t, err, ErrMaybeStored)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
 func TestRetryTransport_LogsAWaitBeforeItWaits(t *testing.T) {
@@ -813,4 +862,20 @@ func TestRetryTransport_LogsAWaitBeforeItWaits(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCall_CountsTheAttemptsOfATransportThatLeavesTheAnswersRequestEmpty(t *testing.T) {
+	client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	}))
+
+	_, err := client.Zones.Get(t.Context(), "z")
+
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 4, apiErr.Attempts)
+	assert.EqualError(t, err, "superspace: GET /api/dns_zones/z: 500 Internal Server Error (after 4 attempts)")
 }

@@ -145,6 +145,7 @@ func TestFake_SeedZoneReturnsTheZoneItAdded(t *testing.T) {
 	assert.Equal(t, "Example", actual.Account.Name)
 	assert.Empty(t, actual.Records)
 	assert.False(t, actual.CreatedAt.IsZero())
+	assert.False(t, actual.UpdatedAt.IsZero())
 }
 
 func TestFake_AZoneReadHoldsItsRecordsAndNameservers(t *testing.T) {
