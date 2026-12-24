@@ -157,11 +157,11 @@ make cover  # every test, and how much of the code they cover
 
 ## Versioning
 
-Releases follow [semantic versioning](https://semver.org). Until v1.0.0, a minor release may break the API.
+Releases follow [semantic versioning](https://semver.org). A merge to `main` is tagged and released once lint and the tests pass; merges that land close together can share a version. The title of the merged commit picks the bump: `feat` releases a minor version, and any other [Conventional Commits](https://www.conventionalcommits.org) type, or none, a patch. Until v1.0.0, a minor release may break the API. The [release notes](https://github.com/alserda-nl/go-superspace/releases) list a release's commits by type, without its `chore` commits and those without a type.
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `make lint` and `make cover` before opening one, and title the pull request as a [Conventional Commit](https://www.conventionalcommits.org).
+Issues and pull requests are welcome. Run `make lint` and `make cover` before opening one. Title the pull request as a [Conventional Commit](https://www.conventionalcommits.org): `main` takes squash merges only, and the maintainers merge each pull request under its title, which picks the next version. A change that breaks the API is titled `feat`, without a `!` after the type, which the release does not read.
 
 ## License
 
