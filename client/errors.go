@@ -31,9 +31,9 @@ var (
 	ErrNotFound = errors.New("superspace: not found")
 	// ErrUnauthorized matches every 401.
 	ErrUnauthorized = errors.New("superspace: the API key was refused")
-	// ErrZoneNotFound is ByName's error for a name without a zone.
+	// ErrZoneNotFound is the error of ByName and ZoneByName for a name without a zone.
 	ErrZoneNotFound = errors.New("superspace: no zone with that name")
-	// ErrAmbiguousZone is ByName's error for a name that more than one zone has.
+	// ErrAmbiguousZone is the error of ByName and ZoneByName for a name that more than one zone has.
 	ErrAmbiguousZone = errors.New("superspace: more than one zone with that name")
 )
 
@@ -52,7 +52,7 @@ type APIError struct {
 	note string
 	// endpoint is the endpoint's scheme, host and path.
 	endpoint string
-	// serverErrored says an attempt of the call was answered 5xx.
+	// serverErrored says an attempt of the call was answered 5xx other than 501.
 	serverErrored bool
 	// cause is why the answer could not be read whole or its redirect was not followed, if so.
 	cause error
@@ -95,7 +95,7 @@ func (e *APIError) Error() string {
 		text = fmt.Sprintf("%s: %s", text, e.cause)
 	}
 	if e.Code != "" {
-		text = fmt.Sprintf("%s (%s)", text, e.Code)
+		text = fmt.Sprintf("%s (%s)", text, shorten(e.Code))
 	}
 	if e.Attempts > 1 {
 		text = fmt.Sprintf("%s (after %d attempts)", text, e.Attempts)
@@ -104,14 +104,13 @@ func (e *APIError) Error() string {
 		text = fmt.Sprintf("%s; %s", text, e.note)
 	}
 
-	if e.Method == http.MethodDelete && e.StatusCode == http.StatusNotFound && e.serverErrored {
-		text = fmt.Sprintf("%s; an earlier attempt may have removed the record", text)
-	}
-
+	changes := e.Method == http.MethodPatch || e.Method == http.MethodDelete
 	switch {
+	case e.Method == http.MethodDelete && e.StatusCode == http.StatusNotFound && e.serverErrored:
+		text = fmt.Sprintf("%s; an earlier attempt may have removed the record", text)
 	case e.mayHaveStored():
 		text = fmt.Sprintf("%s; %s", text, ErrMaybeStored)
-	case (e.Method == http.MethodPatch || e.Method == http.MethodDelete) && !e.refused():
+	case changes && (!e.refused() || e.serverErrored):
 		text = fmt.Sprintf("%s; %s", text, maybeCarriedOut)
 	}
 

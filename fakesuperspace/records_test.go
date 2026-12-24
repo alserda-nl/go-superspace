@@ -894,6 +894,11 @@ func TestFake_AChangeKeepsAServiceValueAndItsPriorityAlike(t *testing.T) {
 			change:   map[string]any{"value": `svc.example.org. alpn="h3"`},
 			expected: map[string]any{"value": `1 svc.example.org. alpn="h3"`, "priority": 1},
 		},
+		{
+			name:     "a value whose number is written otherwise, with the same priority",
+			change:   map[string]any{"value": `03 svc.example.org. alpn="h3"`, "priority": 3},
+			expected: map[string]any{"value": `03 svc.example.org. alpn="h3"`, "priority": 3},
+		},
 	}
 
 	for _, test := range tests {
@@ -918,6 +923,15 @@ func TestFake_AServiceValueWithoutANumberOrAPriorityStays(t *testing.T) {
 	actual := create(t, fake, zone.ID, map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": `. alpn="h2"`})
 
 	assertHolds(t, map[string]any{"value": `. alpn="h2"`, "priority": nil}, actual)
+}
+
+func TestFake_AServiceValueWithItsPriorityInFrontIsStoredAsSent(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zone := fake.SeedZone("example.com")
+
+	actual := create(t, fake, zone.ID, map[string]any{"record_type": models.TypeHTTPS, "name": "www", "value": "01 .", "priority": 1})
+
+	assertHolds(t, map[string]any{"value": "01 .", "priority": 1}, actual)
 }
 
 func TestFake_APriorityChangedToNullKeepsTheNumberInFront(t *testing.T) {
@@ -1160,8 +1174,8 @@ func TestFake_A202HasAContentType(t *testing.T) {
 	changed, changeBody := call(t, fake, http.MethodPatch, address, fakesuperspace.APIKey, `{"dns_record":{"ttl":600}}`)
 	deleted, deleteBody := call(t, fake, http.MethodDelete, address, fakesuperspace.APIKey, "")
 
-	assert.Equal(t, "application/json; charset=utf-8", changed.Header.Get("Content-Type"))
-	assert.Equal(t, "application/json; charset=utf-8", deleted.Header.Get("Content-Type"))
+	assert.Equal(t, "application/json", changed.Header.Get("Content-Type"))
+	assert.Equal(t, "application/json", deleted.Header.Get("Content-Type"))
 	assert.Empty(t, changeBody)
 	assert.Empty(t, deleteBody)
 }

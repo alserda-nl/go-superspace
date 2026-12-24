@@ -421,6 +421,12 @@ func TestRetryTransport_ServerErrorWait(t *testing.T) {
 			expected:   7700 * time.Millisecond,
 		},
 		{
+			name:       "a Retry-After shorter than the backoff leaves the backoff",
+			retry:      4,
+			retryAfter: "1",
+			expected:   1600 * time.Millisecond,
+		},
+		{
 			name:       "a Retry-After of a minute is waited for",
 			retry:      1,
 			retryAfter: "60",
@@ -531,9 +537,8 @@ func TestRetryTransport_WaitsWithinTwentyPercent(t *testing.T) {
 func TestRetryAfter_ReadsAFutureDate(t *testing.T) {
 	date := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
 
-	actual, ok := retryAfter(date)
+	actual := retryAfter(date)
 
-	assert.True(t, ok)
 	assert.InDelta(t, float64(time.Minute), float64(actual), float64(2*time.Second))
 }
 

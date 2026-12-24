@@ -103,7 +103,7 @@ func newRecord(z *zone, sent map[string]any) (*storedRecord, []string, string) {
 	}
 
 	problems, code := added.setType(fields["record_type"])
-	// The API looks at a Flatten's name before its type.
+	// The API looks at a Flatten's name before its type. Looking only at an A record is the fake's own rule.
 	clash := added.Type == models.TypeFlatten && z.holdsAddress(added.Name)
 	if clash {
 		problems = nil
@@ -172,6 +172,7 @@ func (r *storedRecord) setType(sent any) ([]string, string) {
 
 // change applies the fields sent to r, or returns what refuses them and leaves r as it was.
 // A name or a type in fields is ignored. Checking only the fields sent is the fake's own rule.
+// So is the 202 for a change of only a field the fake does not know; one without any field is a 400, as the API's.
 func (r *storedRecord) change(fields map[string]any) []string {
 	draft := *r
 	problems := draft.apply(fields)
@@ -277,10 +278,11 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 	if r.Type == models.TypeSVCB || r.Type == models.TypeHTTPS {
 		_, sentValue := fields["value"]
 		_, sentPriority := fields["priority"]
+		// Refusing this for a change is the fake's own rule; the API's answer is known for a create.
 		if number, ok := numberInFront(value); ok && sentValue && sentPriority && r.Priority != nil && *r.Priority != number {
 			return []string{fmt.Sprintf("Value priority in value (%d) conflicts with priority (%d)", number, *r.Priority)}
 		}
-		value, r.Priority = tidyService(value, r.Priority, sentPriority)
+		value, r.Priority = tidyService(value, r.Priority, sentPriority && !sentValue)
 		r.Value = normalize.Value(r.Type, value)
 
 		return nil
@@ -305,6 +307,7 @@ func (r *storedRecord) setValue(fields map[string]any) []string {
 // checkTLSA returns what is wrong with a TLSA value: usage, selector, matching type and data.
 func checkTLSA(value string) []string {
 	parts := strings.Fields(value)
+	// Refusing more than four parts as it does fewer is the fake's own rule.
 	if len(parts) != 4 {
 		return []string{"Value must be usage selector matching-type certificate-data, e.g. 3 1 1 <hex>"}
 	}
@@ -319,7 +322,8 @@ func checkTLSA(value string) []string {
 	within(parts[1], 1, "Value selector must be 0-1")
 	within(parts[2], 2, "Value matching type must be 0-2")
 
-	// The length for matching type 2 is the fake's own rule.
+	// The length for matching type 2, a data text next to a usage, selector or matching-type text, and refusing
+	// non-hexadecimal data under matching types 0 and 2 are the fake's own rules.
 	length := map[string]int{"1": 64, "2": 128}[parts[2]]
 	switch {
 	case strings.Trim(parts[3], "0123456789abcdefABCDEF") != "":
@@ -394,12 +398,12 @@ func numberInFront(value string) (int, bool) {
 // tidyService returns an SVCB or HTTPS value with its number in front, and that number as the priority.
 // A priority goes in front of a value sent without a number, and replaces the number when sent alone.
 // A value with neither stays as it is: the fake's own rule.
-func tidyService(value string, priority *int, sentPriority bool) (string, *int) {
+func tidyService(value string, priority *int, priorityAlone bool) (string, *int) {
 	number, inFront := numberInFront(value)
 	_, rest, _ := strings.Cut(value, " ")
 
 	switch {
-	case priority != nil && inFront && sentPriority:
+	case priority != nil && inFront && priorityAlone:
 		return fmt.Sprintf("%d %s", *priority, rest), priority
 	case priority != nil && !inFront:
 		return fmt.Sprintf("%d %s", *priority, value), priority
@@ -418,7 +422,8 @@ func (r *storedRecord) checkRequired(fields map[string]any) []string {
 			problems = append(problems, text)
 		}
 	}
-	// A priority and a port are numbers of 16 bits.
+	// A priority and a port are numbers of 16 bits. Accepting an SVCB or HTTPS number in front of the value, or
+	// priority, outside that range is the fake's own rule.
 	addBounds := func(field string, number *int, name string) {
 		add(field, number != nil && *number < 0, fmt.Sprintf("%s must be greater than or equal to 0", name))
 		add(field, number != nil && *number > math.MaxUint16, fmt.Sprintf("%s must be less than 65536", name))

@@ -87,9 +87,10 @@ client.New(key,
 
 ### When the API refuses a request for now (a 429)
 
-- The client waits and sends the refused request again, a create too. The wait grows with every 429 in a row and follows a longer `Retry-After`; one that asks for more than is left of the time below returns the 429.
+- The client waits and sends the refused request again, a create too. The wait grows with every 429 in a row, up to a cap, and follows a longer `Retry-After`; one that asks for more than is left of the time below returns the 429.
 - While it waits, the client's other requests wait with it, so one refusal does not become many.
-- `WithRateLimitTimeout` bounds the waits while the API answers nothing but 429: once they add up to it, the call fails with the 429, and so does each later call that gets one, until the API answers something else or that long has passed since the last refused attempt. It bounds the waits, not the attempts; a call's context bounds the whole call and ends a wait.
+- `WithRateLimitTimeout` bounds the waits while the API answers nothing but 429: once they add up to it, the call fails with the 429, and so does each later call that gets one. It bounds the waits, not the attempts; a call's context bounds the whole call and ends a wait.
+- The waits are added up from zero again when the API answers something else, or that long after the last refused attempt the client waited for.
 - The default outlasts the 10 minutes in which the API's documentation counts its limit of 600 requests. `WithRateLimitTimeout(0)` returns the first 429 at once.
 
 ### When the API fails (a 500, 502, 503 or 504)
@@ -133,7 +134,7 @@ A redirect is followed only to the endpoint's scheme and host, and only when it 
 
 ## Comparing names and values
 
-The API can return a name or a value in another form than the one sent: it cuts the zone's name from a record's name and the dot after a host name, and adds a dot to the target of an SVCB or HTTPS value. Package `normalize` gives the form the API stores and says whether two names, values or records mean the same.
+The API can return a name or a value in another form than the one sent: it cuts the zone's name from a record's name and the dot after a host name, and adds a dot to the target of an SVCB or HTTPS value. Package `normalize` gives the form to send and says whether two names, values or records mean the same.
 
 ```go
 name, err := normalize.Name("example.com", "WWW.Example.com.") // "www"
@@ -142,7 +143,7 @@ full := normalize.FQDN("example.com", "www")                    // "www.example.
 equal := normalize.SameRecord("example.com", wanted, actual)     // TTLs are not compared
 ```
 
-The API also drops quotes around a TXT value and white space at its ends, and puts the priority in front of an SVCB or HTTPS value sent without its number. `normalize.Value` leaves such a value as it is, and `SameValue` counts it as different from what the API stored.
+The API also drops quotes around a TXT value and white space at its ends, and puts the priority in front of an SVCB or HTTPS value sent without its number. `normalize.Value` leaves such a value as it is, and `SameValue` counts it as different from what the API stored. A TLSA value comes back in lower case with single spaces, which `SameValue` counts as the same.
 
 ## Testing against the fake
 

@@ -234,9 +234,12 @@ func (a *answer) checkRecord(subject string, record json.RawMessage) error {
 	return a.errorf("%s of %s holds no %s: %s", subject, a.describe(), lacked, a.shown(record))
 }
 
-// blank reports whether a JSON value is missing, null or an empty string.
+// blank reports whether a JSON value is missing, null or a string of nothing but white space.
 func blank(value json.RawMessage) bool {
-	return len(value) == 0 || string(value) == jsonNull || string(value) == `""`
+	var text string
+
+	// A null reads as the empty string.
+	return len(value) == 0 || json.Unmarshal(value, &text) == nil && strings.TrimSpace(text) == ""
 }
 
 // callKey carries a call's callInfo in the context of its requests.
@@ -250,7 +253,7 @@ type callInfo struct {
 	note string
 	// sent is how often the request was sent, on the last redirect's way when it was redirected.
 	sent int
-	// serverErrored says an attempt was answered 5xx, so the API may have carried it out.
+	// serverErrored says an attempt was answered 5xx other than 501, so the API may have carried it out.
 	serverErrored bool
 	// reached says the last attempt can have reached the API and got no 429, which refuses it.
 	reached bool
@@ -347,19 +350,18 @@ func unanswered(method, path string, info *callInfo, response *http.Response, er
 			Path:       path,
 			StatusCode: response.StatusCode,
 			Attempts:   info.sent,
-			cause:      err,
+			// An attempt before the redirect may have been answered 5xx.
+			serverErrored: info.serverErrored,
+			cause:         err,
 		}
 	}
 
 	err = fmt.Errorf("superspace: %s %s: %w", method, path, err)
-	// Nothing says the API did not carry out a call that reached it.
-	if !info.reached {
-		return err
-	}
-	switch method {
-	case http.MethodPost:
+	// Nothing says the API did not carry out a call that reached it, or a change that was answered 5xx before.
+	switch {
+	case method == http.MethodPost && info.reached:
 		return fmt.Errorf("%w; %w", err, ErrMaybeStored)
-	case http.MethodPatch, http.MethodDelete:
+	case (method == http.MethodPatch || method == http.MethodDelete) && (info.reached || info.serverErrored):
 		return fmt.Errorf("%w; %s", err, maybeCarriedOut)
 	}
 

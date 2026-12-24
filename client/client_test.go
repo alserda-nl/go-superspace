@@ -837,16 +837,61 @@ func TestCall_ARecordThatLacksAMemberIsAnError(t *testing.T) {
 		{name: "every member, with a type the client does not know", record: whole},
 		{name: "a null name", record: with("name", nil)},
 		{name: "an empty value", record: with("value", "")},
-		{name: "no id", record: without("id"), expected: "id"},
-		{name: "an empty id", record: with("id", ""), expected: "id"},
-		{name: "no record_type", record: without("record_type"), expected: "record_type"},
-		{name: "a null record_type", record: with("record_type", nil), expected: "record_type"},
-		{name: "no value", record: without("value"), expected: "value"},
-		{name: "a null value", record: with("value", nil), expected: "value"},
-		{name: "no ttl", record: without("ttl"), expected: "ttl"},
-		{name: "a null ttl", record: with("ttl", nil), expected: "ttl"},
-		{name: "no name", record: without("name"), expected: "name"},
-		{name: "no site", record: without("site"), expected: "site"},
+		{
+			name:     "no id",
+			record:   without("id"),
+			expected: "id",
+		},
+		{
+			name:     "an empty id",
+			record:   with("id", ""),
+			expected: "id",
+		},
+		{
+			name:     "no record_type",
+			record:   without("record_type"),
+			expected: "record_type",
+		},
+		{
+			name:     "a null record_type",
+			record:   with("record_type", nil),
+			expected: "record_type",
+		},
+		{
+			name:     "no value",
+			record:   without("value"),
+			expected: "value",
+		},
+		{
+			name:     "a null value",
+			record:   with("value", nil),
+			expected: "value",
+		},
+		{
+			name:     "no ttl",
+			record:   without("ttl"),
+			expected: "ttl",
+		},
+		{
+			name:     "a null ttl",
+			record:   with("ttl", nil),
+			expected: "ttl",
+		},
+		{
+			name:     "no name",
+			record:   without("name"),
+			expected: "name",
+		},
+		{
+			name:     "no site",
+			record:   without("site"),
+			expected: "site",
+		},
+		{
+			name:     "an id of white space",
+			record:   with("id", " \t"),
+			expected: "id",
+		},
 	}
 
 	for _, testCase := range cases {
@@ -1023,6 +1068,13 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			status:   http.StatusOK,
 			read:     `{"dns_zone":{"id":"z","rec`,
 			expected: "superspace: GET /api/dns_zones/z: reading the 200 answer: unexpected EOF",
+		},
+		{
+			name:     "a 404 whose JSON breaks off, which gets no hint about the path",
+			status:   http.StatusNotFound,
+			read:     `{"status":404,"error":"Not`,
+			expected: `superspace: GET /api/dns_zones/z: 404 Not Found: {"status":404,"error":"Not: reading the 404 answer: unexpected EOF`,
+			apiError: true,
 		},
 		{
 			name:     "a 422, with the part that came",

@@ -22,7 +22,7 @@ const (
 // at longestServerErrorWait, plus or minus 20 percent, or a longer Retry-After and up to 20 percent
 // more. It reports false, with what was asked, when that is over longestRetryAfter.
 func (r *retryTransport) serverErrorWait(retry int, response *http.Response) (time.Duration, bool) {
-	asked, _ := retryAfter(response.Header.Get("Retry-After"))
+	asked := retryAfter(response.Header.Get("Retry-After"))
 	if asked > longestRetryAfter {
 		return asked, false
 	}
@@ -91,15 +91,15 @@ const longestRetryAfter = time.Minute
 // mostSeconds is the most whole seconds a time.Duration holds.
 const mostSeconds = math.MaxInt64 / int64(time.Second)
 
-// retryAfter reads a Retry-After header, as seconds or as an HTTP date, and reports false for a
+// retryAfter reads a Retry-After header, as seconds or as an HTTP date, and returns 0 for a
 // header it cannot use.
-func retryAfter(header string) (time.Duration, bool) {
+func retryAfter(header string) time.Duration {
 	if seconds, err := strconv.ParseInt(header, 10, 64); err == nil && seconds >= 0 {
-		return time.Duration(min(seconds, mostSeconds)) * time.Second, true
+		return time.Duration(min(seconds, mostSeconds)) * time.Second
 	}
 	if date, err := http.ParseTime(header); err == nil {
-		return max(time.Until(date), 0), true
+		return max(time.Until(date), 0)
 	}
 
-	return 0, false
+	return 0
 }

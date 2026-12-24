@@ -105,7 +105,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 
 // accepted answers a change or a delete as the API does, with an empty body that it calls JSON.
 func accepted(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 }
 

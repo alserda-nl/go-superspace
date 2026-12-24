@@ -6,16 +6,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/alserda-nl/go-superspace/models"
 )
 
-// Value returns value in the form the API stores: the host name of a CNAME, MX, NS or SRV value
-// loses its final dot, and the target of an SVCB or HTTPS value gets one. A value of only a dot,
-// and one that would still end in a dot, stay as written.
-// The API drops quotes around a TXT value and white space at its ends, and puts the priority in
-// front of an SVCB or HTTPS value sent without its number; Value leaves these as they are, and
-// SameValue counts them as different.
+// Value returns value in the form to send: the host name of a CNAME, MX, NS or SRV value loses its final dot and
+// the target of an SVCB or HTTPS value gets one, as the API stores them. A value of only a dot stays as written.
+// Other differences the API makes stay: see SameValue for which of them count as the same.
 func Value(t models.RecordType, value string) string {
 	if isService(t) {
 		before, target, after := cutTarget(value)
@@ -35,6 +33,7 @@ func Value(t models.RecordType, value string) string {
 }
 
 // SameValue reports whether two values of a record of type t mean the same.
+// It does not forgive quotes around a TXT value, white space at its ends, or an SVCB or HTTPS value without its number in front.
 func SameValue(t models.RecordType, a, b string) bool {
 	switch {
 	case holdsHost(t):
@@ -56,13 +55,13 @@ func isService(t models.RecordType) bool {
 
 // cutTarget cuts an SVCB or HTTPS value around its target, which follows the number when there is one.
 func cutTarget(value string) (before, target, after string) {
-	rest := strings.TrimLeft(value, " ")
-	if first, tail, _ := strings.Cut(rest, " "); isNumber(first) {
-		rest = strings.TrimLeft(tail, " ")
+	rest := strings.TrimLeftFunc(value, unicode.IsSpace)
+	if words := strings.Fields(rest); len(words) > 0 && isNumber(words[0]) {
+		rest = strings.TrimLeftFunc(rest[len(words[0]):], unicode.IsSpace)
 	}
 	before = value[:len(value)-len(rest)]
 
-	end := strings.IndexByte(rest, ' ')
+	end := strings.IndexFunc(rest, unicode.IsSpace)
 	if end < 0 {
 		return before, rest, ""
 	}

@@ -186,7 +186,7 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 	}
 
 	callOf(s.req).reached = response.StatusCode != http.StatusTooManyRequests
-	if response.StatusCode >= http.StatusInternalServerError {
+	if response.StatusCode >= http.StatusInternalServerError && response.StatusCode != http.StatusNotImplemented {
 		callOf(s.req).serverErrored = true
 	}
 
@@ -208,7 +208,7 @@ func (r *retryTransport) send(s *sending) (*http.Response, error) {
 
 	s.status = response.StatusCode
 	if response.StatusCode == http.StatusTooManyRequests {
-		asked, _ := retryAfter(response.Header.Get("Retry-After"))
+		asked := retryAfter(response.Header.Get("Retry-After"))
 		s.notBefore = time.Now().Add(asked)
 		keepBody(response)
 	} else {

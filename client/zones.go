@@ -32,6 +32,7 @@ type ZonesArea struct {
 
 // List returns every zone, without its records and name servers. The list is read in pages, so a
 // zone deleted between two of them can keep another out of the result.
+// A page size below the API's own default is not noticed: the list then ends after its first page.
 func (a *ZonesArea) List(ctx context.Context) ([]models.Zone, error) {
 	var zones []models.Zone
 	seen := map[string]bool{}

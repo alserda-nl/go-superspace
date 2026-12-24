@@ -124,6 +124,24 @@ func TestValue(t *testing.T) {
 			value:      `1`,
 			expected:   `1`,
 		},
+		{
+			name:       "SVCB target before a tab and parameters",
+			recordType: models.TypeSVCB,
+			value:      "1 svc.example.org\talpn=h2",
+			expected:   "1 svc.example.org.\talpn=h2",
+		},
+		{
+			name:       "SVCB target of a dot before a tab",
+			recordType: models.TypeSVCB,
+			value:      "1 .\talpn=h2",
+			expected:   "1 .\talpn=h2",
+		},
+		{
+			name:       "SVCB target before a line break",
+			recordType: models.TypeSVCB,
+			value:      "1 svc.example.org\n",
+			expected:   "1 svc.example.org.\n",
+		},
 	}
 
 	for _, test := range tests {
