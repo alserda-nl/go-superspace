@@ -173,6 +173,7 @@ func TestWithRateLimitTimeout_SetsHowLongARefusedRequestIsTriedAgain(t *testing.
 				var apiErr *APIError
 				require.ErrorAs(t, err, &apiErr)
 				assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+
 				require.Len(t, api.times, testCase.expectedAttempts, "WithRateLimitTimeout(%s)", testCase.timeout)
 				retries := testCase.expectedAttempts - 1
 				assert.Equal(t, testCase.timeout+time.Duration(retries)*answerTime, api.times[retries], "the last try should come when the time is up")
@@ -547,7 +548,9 @@ func TestRateLimit_ClosesARefusedAnswerBeforeItWaits(t *testing.T) {
 			if nth == 1 {
 				refused := stubResponse(http.StatusTooManyRequests, nil, "")
 				refused.Body = body
-				time.AfterFunc(time.Millisecond, func() { assert.True(t, body.closed.Load(), "the connection should be free during the wait") })
+				time.AfterFunc(time.Millisecond, func() {
+					assert.True(t, body.closed.Load(), "the connection should be free during the wait")
+				})
 
 				return refused
 			}

@@ -29,6 +29,7 @@ func TestRetryTransport_TriesAgainWhatTheAnswerAllows(t *testing.T) {
 		expectedStatus   int
 		expectedAttempts int
 	}
+
 	cases := make([]testCase, 0, 21)
 	cases = append(cases,
 		testCase{
@@ -227,7 +228,9 @@ func TestRetryTransport_ClosesTheBodyItWouldSendAgainWhenTheWaitEnds(t *testing.
 	again := &closableBody{Reader: strings.NewReader("{}")}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, "https://control.superspace.nl/api/dns_zones/z/records/r", strings.NewReader("{}"))
 	require.NoError(t, err)
-	request.GetBody = func() (io.ReadCloser, error) { return again, nil }
+	request.GetBody = func() (io.ReadCloser, error) {
+		return again, nil
+	}
 	retries := newRetries(next, 3)
 	retries.firstWait = time.Hour
 
@@ -464,6 +467,7 @@ func TestRetryTransport_WaitsNothingWithAZeroFirstWait(t *testing.T) {
 func TestRetryTransport_WaitsWithinTwentyPercent(t *testing.T) {
 	retries := newRetries(nil, 3)
 	retries.firstWait = time.Second
+
 	cases := []struct {
 		name string
 		wait func() time.Duration
@@ -488,9 +492,14 @@ func TestRetryTransport_WaitsWithinTwentyPercent(t *testing.T) {
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			retries.randFloat = func() float64 { return 0 }
+			retries.randFloat = func() float64 {
+				return 0
+			}
 			shortest := testCase.wait()
-			retries.randFloat = func() float64 { return 0.999999 }
+
+			retries.randFloat = func() float64 {
+				return 0.999999
+			}
 			longest := testCase.wait()
 
 			assert.Equal(t, 800*time.Millisecond, shortest, "the shortest first wait %s", testCase.name)
@@ -521,9 +530,14 @@ func TestRetryTransport_AddsUpToTwentyPercentToWhatARetryAfterAsks(t *testing.T)
 	retries := newRetries(nil, 3)
 	response := stubResponse(http.StatusServiceUnavailable, http.Header{"Retry-After": {"10"}}, "")
 
-	retries.randFloat = func() float64 { return 0 }
+	retries.randFloat = func() float64 {
+		return 0
+	}
 	shortest, _ := retries.serverErrorWait(1, response)
-	retries.randFloat = func() float64 { return 0.999999 }
+
+	retries.randFloat = func() float64 {
+		return 0.999999
+	}
 	longest, _ := retries.serverErrorWait(1, response)
 
 	assert.Equal(t, 10*time.Second, shortest, "never less than the API asks for")
@@ -543,6 +557,7 @@ func TestRetryTransport_ReadsAndClosesTheAnswerItTriesAgain(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.True(t, body.closed.Load())
+
 		rest, _ := io.ReadAll(body)
 		assert.Empty(t, rest, "the answer should be read to its end, so that its connection serves the next attempt")
 	})
@@ -619,7 +634,9 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, testCase.failure }))
+			client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, testCase.failure
+			}))
 
 			err := client.callWithoutResult(t.Context(), testCase.method, []string{"dns_zones", "z", "records"}, nil)
 

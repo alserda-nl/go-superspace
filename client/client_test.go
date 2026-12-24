@@ -471,6 +471,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 				require.NoError(t, err)
 			} else {
 				require.EqualError(t, err, testCase.expected)
+
 				var apiErr *APIError
 				require.ErrorAs(t, err, &apiErr)
 				assert.Equal(t, testCase.status, apiErr.StatusCode)
@@ -658,6 +659,7 @@ func TestCall_AnAnswerThatIsNoSuccessIsAnError(t *testing.T) {
 			err := testCase.call(t, client)
 
 			require.EqualError(t, err, testCase.expected)
+
 			var apiErr *APIError
 			assert.Equal(t, testCase.status >= http.StatusMultipleChoices, errors.As(err, &apiErr), "errors.As(err, *APIError)")
 		})
@@ -818,6 +820,7 @@ func TestCall_ShowsALongAnswerOnOneLineAndCut(t *testing.T) {
 	padding := strings.Repeat("0123456789\n", 40)
 	// The same on one line, for inside a JSON string; the answers that hold it break their line early.
 	padded := strings.ReplaceAll(padding, "\n", " ")
+
 	cases := []struct {
 		name     string
 		answer   string
@@ -972,6 +975,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			require.EqualError(t, err, testCase.expected)
 			assert.NotContains(t, output.String(), "cut off", "the time limit did not end this answer")
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
 			var apiErr *APIError
 			assert.Equal(t, testCase.apiError, errors.As(err, &apiErr), "errors.As(err, *APIError)")
 			assert.NotErrorIs(t, err, ErrNotFound)
@@ -1026,6 +1030,7 @@ func TestCall_AnAnswerLongerThanTheClientReads(t *testing.T) {
 
 func TestCall_AnAnswerCutOffByItsContextNamesTheCause(t *testing.T) {
 	stopped := errors.New("the run was stopped")
+
 	cases := []struct {
 		name     string
 		failure  error
@@ -1246,6 +1251,7 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), testKey)
 			assert.GreaterOrEqual(t, strings.Count(err.Error(), hidden), 2)
+
 			var apiErr *APIError
 			if errors.As(err, &apiErr) {
 				assert.NotContains(t, fmt.Sprintf("%#v", apiErr), testKey)
@@ -1256,6 +1262,7 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 
 func TestCall_AKeyWithItsSlashesEscapedDoesNotGetInTheError(t *testing.T) {
 	const key = "ab/cd/ef-0123456789"
+
 	cases := []struct {
 		name   string
 		status int

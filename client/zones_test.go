@@ -45,6 +45,7 @@ func TestZonesList_ReturnsAZoneOnce(t *testing.T) {
 		if r.URL.Query().Get("page") == "2" {
 			zones = zonesFrom(100, 2)
 		}
+
 		_ = json.NewEncoder(w).Encode(map[string]any{"dns_zones": zones})
 	})
 

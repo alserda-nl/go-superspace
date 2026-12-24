@@ -347,8 +347,10 @@ func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	request.Header.Set("Accept", "application/json")
 
 	sender := &http.Client{
-		Timeout:       time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout: time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	response, err := sender.Do(request)
 	s.require.NoError(err)
