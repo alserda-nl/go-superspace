@@ -1,6 +1,6 @@
 # go-superspace
 
-Go client for the DNS API of [Superspace](https://superspace.nl), a hosting platform. It reads zones and creates, reads, changes and deletes their records. Its runtime code depends on the Go standard library only. The module is not made or supported by Superspace; the API is described in [its documentation](https://docs.superspace.nl/en/api/dns).
+Go client for the DNS API of [Superspace](https://superspace.nl), a hosting platform. It reads, creates and deletes zones, switches their DNSSEC, and creates, reads, changes and deletes their records. Its runtime code depends on the Go standard library only. The module is not made or supported by Superspace; the API is described in [its documentation](https://docs.superspace.nl/en/api/dns).
 
 The module also ships `fakesuperspace`, an in-memory Superspace DNS API for tests, and `cases`, a table of requests with the answers the API gives them.
 
@@ -66,11 +66,39 @@ func main() {
 }
 ```
 
-The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its records and name servers), `Records.Get`, `Records.Create`, `Records.Update` and `Records.Delete`. Records of the types A, AAAA, CNAME, TXT, MX, SRV, CAA, NS, SVCB, HTTPS and TLSA can be created; `models.CreatableTypes` returns them. The module does not create or delete zones and does not manage DNSSEC.
+The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its records and name servers), `Zones.Create`, `Zones.SetDNSSEC`, `Zones.Delete`, `Records.Get`, `Records.Create`, `Records.Update` and `Records.Delete`. Records of the types A, AAAA, CNAME, TXT, MX, SRV, CAA, NS, SVCB, HTTPS and TLSA can be created; `models.CreatableTypes` returns them.
 
 - `Zones.List` reads the list once; `client.ZoneByName` picks a zone from it, so several names need one read.
 - `Zones.ByName` reads the whole list on every call and returns the list's entry, without records.
 - `Records.Create` adds a record also when the zone holds an equal one.
+
+## Zones and DNSSEC
+
+```go
+zone, err := apiClient.Zones.Create(ctx, accountID, "example.org")
+if err != nil {
+	log.Fatal(err)
+}
+
+signed, err := apiClient.Zones.SetDNSSEC(ctx, zone.ID, true)
+if err != nil {
+	log.Fatal(err)
+}
+if key := signed.DNSSECKey(); key != nil {
+	log.Printf("the DS record for the registry: %s", key.DSRecord)
+}
+
+if err := apiClient.Zones.Delete(ctx, zone.ID); err != nil {
+	log.Fatal(err)
+}
+```
+
+- **A create needs the ID of the account** the zone goes in. Every zone of the list carries the ID of its account. The API answers an account ID it does not know with a 401, as it answers a wrong key.
+- **The API makes a zone for a registrable name only,** one directly under an extension, such as `example.org`. A name below a zone, and a name with a dot at its end, are refused with the code `invalid_zone`. A name has one zone.
+- **Signing a zone is half of DNSSEC.** A signed zone validates only once the registry holds the DS record of its key, and the client does not put it there. `Zone.DNSSECKey` returns the key with that record.
+- **Unsigning or deleting a zone while the registry holds its DS record makes the name fail** for validating resolvers. `Zones.SetDNSSEC` and `Zones.Delete` do not look at the registry.
+- **`Zones.Delete` deletes the zone with every record in it.** The API does not ask whether the zone still holds records.
+- **`Zone.DNSSECKey` returns the whole key or nil.** It is nil for a zone that is not signed, and also when the API's key lacks a field, so that half a key is never passed on. `Zone.DNSSEC` says whether the zone is signed.
 
 ## Options
 
@@ -96,7 +124,7 @@ client.New(key,
 ### When the API fails (a 500, 502, 503 or 504)
 
 - A read, a change and a delete are sent again, at most `WithMaxRetries` times. The wait starts at `WithRetryWait` and doubles up to a cap; a `Retry-After` can lengthen it, and one that asks for more than the client waits returns the answer at once.
-- A create is not sent again, since the API may have stored the record. Its error then matches `client.ErrMaybeStored`: read the zone before creating the record again.
+- A create is not sent again, since the API may have stored the record or made the zone. Its error then matches `client.ErrMaybeStored`: read the zone, or for a new zone the list of zones, before creating it again.
 - A change or a delete that fails this way may have been carried out. A delete that was, and is sent again, can end in `client.ErrNotFound`.
 - `WithMaxRetries(0)` turns off every retry, the one after a 429 included.
 - The client does not send a request again after a connection error. Go's own transport can resend a read when a kept connection has closed.
@@ -126,10 +154,10 @@ A redirect is followed only to the endpoint's scheme and host, and only when it 
 | Match with `errors.Is` | When |
 |---|---|
 | `client.ErrNotFound` | a 404 with an empty body: the API does not know the ID or, by its documentation, the key cannot reach it. A 404 with a body, from an unknown path or a proxy, does not match |
-| `client.ErrUnauthorized` | a 401 |
-| `client.ErrMaybeStored` | a create failed after its request left and was not refused with a 4xx or a 501: the API may have stored the record |
+| `client.ErrUnauthorized` | a 401. A zone create gets one too for an account ID the API does not know |
+| `client.ErrMaybeStored` | a create failed after its request left and was not refused with a 4xx or a 501: the API may have stored the record or made the zone |
 | `client.ErrZoneNotFound`, `client.ErrAmbiguousZone` | `Zones.ByName` or `client.ZoneByName` found no zone, or more than one |
-| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`, or holds `/` or `\`; nothing is sent |
+| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`, or holds `/` or `\`, or a zone create with an account ID that is empty or holds a control character; nothing is sent |
 | `client.ErrInvalidConfig` | `client.New` got a key or an option it cannot use, such as an empty key or an `http` endpoint on another machine |
 
 ## Comparing names and values
@@ -158,6 +186,8 @@ func TestSomething(t *testing.T) {
 ```
 
 The fake keeps zones and records in memory and stops when the test ends. `SeedRecord` stores a record as given, `FailNext` and `FailNextAfterWrite` answer the next requests with a status, and `Requests` returns what the fake received.
+
+`fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. The fake makes a zone for every name of two labels, where the API knows which extensions exist: seed a zone whose name has more labels. A zone that is signed in the fake gets a made-up key, and a new one each time it goes from unsigned to signed.
 
 ## Testing against a test zone
 

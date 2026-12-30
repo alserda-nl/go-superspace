@@ -143,7 +143,7 @@ func refuse(w http.ResponseWriter, code string, problems ...string) {
 
 // unknownPath answers as the API does to a request that accepts JSON; doing so for every request is the fake's own rule.
 func unknownPath(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotFound, map[string]any{"status": http.StatusNotFound, "error": "Not Found"})
+	writeStatus(w, http.StatusNotFound)
 }
 
 func unknownID(w http.ResponseWriter) {
@@ -152,7 +152,12 @@ func unknownID(w http.ResponseWriter) {
 }
 
 func badRequest(w http.ResponseWriter) {
-	writeJSON(w, http.StatusBadRequest, map[string]any{"status": http.StatusBadRequest, "error": "Bad Request"})
+	writeStatus(w, http.StatusBadRequest)
+}
+
+// writeStatus answers with a status and its name alone, as the API does where it says no more.
+func writeStatus(w http.ResponseWriter, status int) {
+	writeJSON(w, status, map[string]any{"status": status, "error": http.StatusText(status)})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

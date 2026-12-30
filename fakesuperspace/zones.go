@@ -1,7 +1,6 @@
 package fakesuperspace
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
@@ -162,7 +161,7 @@ func (s *Server) changeZone(w http.ResponseWriter, r *http.Request) {
 	if sent, present := fields["dnssec"]; present {
 		switch on := sent.(type) {
 		case nil:
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": http.StatusInternalServerError, "error": "Internal Server Error"})
+			writeStatus(w, http.StatusInternalServerError)
 			return
 		case bool:
 			s.sign(found, on)
@@ -194,7 +193,7 @@ func (s *Server) sign(z *zone, on bool) {
 		"Digest":       digest,
 		"DigestType":   "SHA256 (2)",
 		"Algorithm":    13,
-		"PublicKey":    base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(tag)}, 64)),
+		"PublicKey":    base64.StdEncoding.EncodeToString([]byte(digest)),
 		"KeyTag":       tag,
 		"Flags":        257,
 		"DsConfigured": false,

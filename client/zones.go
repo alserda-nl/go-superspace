@@ -120,7 +120,7 @@ func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models
 	}
 
 	header := http.Header{accountHeader: {accountID}}
-	body := map[string]any{zoneKey: map[string]string{"name": name}}
+	body := map[string]any{zoneKey: map[string]string{nameMember: name}}
 	zone, err := callFor[*models.Zone](ctx, a.client, http.MethodPost, []string{zonesKey}, nil, header, body, zoneKey, "id", "records")
 	if errors.Is(err, ErrUnauthorized) {
 		return nil, fmt.Errorf("%w; the API answers this way too for an account ID it does not know", err)

@@ -250,8 +250,9 @@ func zoneOf(t *testing.T, answer string) map[string]any {
 func zoneNames(t *testing.T, fake *fakesuperspace.Server) []string {
 	t.Helper()
 
-	names := []string{}
-	for _, zone := range listZones(t, fake, "?per_page=100") {
+	zones := listZones(t, fake, "?per_page=100")
+	names := make([]string, 0, len(zones))
+	for _, zone := range zones {
 		names = append(names, stringOr(zone.(map[string]any)["name"], ""))
 	}
 
@@ -294,6 +295,13 @@ func TestFake_RefusesAZoneCreate(t *testing.T) {
 			name:           "an empty wrapper",
 			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{}}`,
+			expectedStatus: http.StatusBadRequest,
+			expectedBody:   `{"status":400,"error":"Bad Request"}`,
+		},
+		{
+			name:           "a body that is no JSON",
+			account:        fakesuperspace.AccountID,
+			body:           `name=example.org`,
 			expectedStatus: http.StatusBadRequest,
 			expectedBody:   `{"status":400,"error":"Bad Request"}`,
 		},
