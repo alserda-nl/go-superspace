@@ -404,7 +404,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 			method:           http.MethodPost,
 			status:           http.StatusMovedPermanently,
 			location:         "/login",
-			expected:         "superspace: POST /api/dns_zones/z: 301 Moved Permanently: the redirect to /login would turn the POST into a GET; the API may have stored the record, so read the zone before creating it again",
+			expected:         "superspace: POST /api/dns_zones/z: 301 Moved Permanently: the redirect to /login would turn the POST into a GET; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 			expectedRequests: 1,
 		},
 		{
@@ -762,13 +762,13 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			name:     "a create without its object",
 			answer:   `{}`,
 			call:     create,
-			expected: "superspace: POST /api/dns_zones/z/records: the 200 answer (application/json) holds no dns_record: {}; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: the 200 answer (application/json) holds no dns_record: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a create whose record has no ID",
 			answer:   `{"dns_record":{}}`,
 			call:     create,
-			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:   "a record read without an ID",
@@ -783,13 +783,13 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			name:     "a create whose record has an empty ID",
 			answer:   `{"dns_record":{"id":""}}`,
 			call:     create,
-			expected: `superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {"id":""}; the API may have stored the record, so read the zone before creating it again`,
+			expected: `superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {"id":""}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
 		},
 		{
 			name:     "a create whose record is a list",
 			answer:   `{"dns_record":[{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]}`,
 			call:     create,
-			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]; the API may have stored the record, so read the zone before creating it again`,
+			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
 		},
 	}
 
@@ -1088,14 +1088,14 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			method:   http.MethodPost,
 			status:   http.StatusCreated,
 			read:     `{"dns_record":{"id":"r","na`,
-			expected: "superspace: POST /api/dns_zones/z: reading the 201 answer: unexpected EOF; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z: reading the 201 answer: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a create's 503, with the advice last",
 			method:   http.MethodPost,
 			status:   http.StatusServiceUnavailable,
 			read:     "busy",
-			expected: "superspace: POST /api/dns_zones/z: 503 Service Unavailable: busy: reading the 503 answer: unexpected EOF; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z: 503 Service Unavailable: busy: reading the 503 answer: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 			apiError: true,
 		},
 		{
@@ -1116,7 +1116,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 				return response, nil
 			}), WithMaxRetries(0), WithLogger(slog.New(slog.NewTextHandler(&output, nil))))
 
-			_, err := callFor[models.Zone](t.Context(), client, cmp.Or(testCase.method, http.MethodGet), []string{"dns_zones", "z"}, nil, nil, "dns_zone")
+			_, err := callFor[models.Zone](t.Context(), client, cmp.Or(testCase.method, http.MethodGet), []string{"dns_zones", "z"}, nil, nil, nil, "dns_zone")
 
 			require.EqualError(t, err, testCase.expected)
 			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")

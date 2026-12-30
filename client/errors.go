@@ -21,8 +21,8 @@ const textShown = 300
 
 // The errors to match with errors.Is.
 var (
-	// ErrMaybeStored says that a create failed after its request left: the API may have stored the record, so read the zone before creating it again.
-	ErrMaybeStored = errors.New("the API may have stored the record, so read the zone before creating it again")
+	// ErrMaybeStored says that a create failed after its request left: the API may have stored the record or made the zone.
+	ErrMaybeStored = errors.New("the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again")
 	// ErrInvalidConfig is New's error for a key or an option it cannot use.
 	ErrInvalidConfig = errors.New("superspace: invalid client configuration")
 	// ErrInvalidArgument is the error of a call given an ID it cannot send; no request is sent.
@@ -107,7 +107,7 @@ func (e *APIError) Error() string {
 	changes := e.Method == http.MethodPatch || e.Method == http.MethodDelete
 	switch {
 	case e.Method == http.MethodDelete && e.StatusCode == http.StatusNotFound && e.serverErrored:
-		text = fmt.Sprintf("%s; an earlier attempt may have removed the record", text)
+		text = fmt.Sprintf("%s; an earlier attempt may have removed it", text)
 	case e.mayHaveStored():
 		text = fmt.Sprintf("%s; %s", text, ErrMaybeStored)
 	case changes && (!e.refused() || e.serverErrored):

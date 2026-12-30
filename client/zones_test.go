@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,11 +16,14 @@ import (
 	"github.com/alserda-nl/go-superspace/models"
 )
 
-// zonesFrom returns count zones, numbered from first.
+// zonesFrom returns count zones that are not signed, numbered from first.
 func zonesFrom(first, count int) []models.Zone {
 	zones := make([]models.Zone, 0, count)
 	for number := first; number < first+count; number++ {
-		zones = append(zones, models.Zone{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", number)})
+		zones = append(zones, models.Zone{
+			ID:         fmt.Sprintf("00000000-0000-4000-8000-%012d", number),
+			DNSSECData: json.RawMessage("null"),
+		})
 	}
 
 	return zones
@@ -226,4 +231,236 @@ func TestZoneByName_PicksTheOneZoneWithThatName(t *testing.T) {
 	assert.Nil(t, twice)
 	assert.ErrorIs(t, twiceErr, ErrAmbiguousZone)
 	assert.EqualError(t, twiceErr, `superspace: more than one zone with that name: "twice.example.com", with the IDs first and second`)
+}
+
+// zoneAnswer is a zone as a read, a create and a switch answer it.
+const zoneAnswer = `{"dns_zone":{"id":"z","name":"example.org","dnssec":false,"dnssec_data":null,"nameservers":["ns1.example.net"],"records":[]}}`
+
+func TestZonesCreate_SendsTheAccountAndTheName(t *testing.T) {
+	var (
+		got  *http.Request
+		body []byte
+	)
+	client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		body, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, zoneAnswer)
+	})
+
+	actual, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, got.Method)
+	assert.Equal(t, "/api/dns_zones", got.URL.Path)
+	assert.Equal(t, []string{"account-1"}, got.Header.Values("X-Auth-Account"))
+	assert.JSONEq(t, `{"dns_zone":{"name":"example.org"}}`, string(body))
+	assert.Equal(t, "example.org", actual.Name)
+	assert.Empty(t, actual.Records)
+}
+
+func TestZonesCreate_RefusesAnAccountIDItCannotSend(t *testing.T) {
+	tests := []struct {
+		name      string
+		accountID string
+	}{
+		{
+			name:      "an empty ID",
+			accountID: "",
+		},
+		{
+			name:      "only spaces",
+			accountID: "  ",
+		},
+		{
+			name:      "a line break at its end",
+			accountID: "account-1\n",
+		},
+		{
+			name:      "a tab inside it",
+			accountID: "account\t1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			client := newServerClient(t, func(http.ResponseWriter, *http.Request) {
+				requests++
+			})
+
+			zone, err := client.Zones.Create(t.Context(), tt.accountID, "example.org")
+
+			assert.Nil(t, zone)
+			require.ErrorIs(t, err, ErrInvalidArgument)
+			assert.NotErrorIs(t, err, ErrMaybeStored)
+			assert.Contains(t, err.Error(), "account ID")
+			assert.Zero(t, requests)
+		})
+	}
+}
+
+func TestZonesCreate_A401NamesTheAccount(t *testing.T) {
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "HTTP Token: Access denied.")
+	})
+
+	_, zoneErr := client.Zones.Create(t.Context(), "account-1", "example.org")
+	_, recordErr := client.Records.Create(t.Context(), "z", models.RecordCreate{Name: "www", Value: "192.0.2.1"})
+
+	require.ErrorIs(t, zoneErr, ErrUnauthorized)
+	assert.Contains(t, zoneErr.Error(), "the API answers this way too for an account ID it does not know")
+	require.ErrorIs(t, recordErr, ErrUnauthorized)
+	assert.NotContains(t, recordErr.Error(), "account")
+}
+
+func TestZonesCreate_IsSentOnceAfterA5xx(t *testing.T) {
+	requests := 0
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusInternalServerError)
+	}, WithRetryWait(0))
+
+	_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+
+	require.ErrorIs(t, err, ErrMaybeStored)
+	assert.Contains(t, err.Error(), "the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again")
+	assert.Equal(t, 1, requests)
+}
+
+func TestZones_OnlyACreateSendsTheAccount(t *testing.T) {
+	const recordAnswer = `{"dns_record":{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}}`
+
+	var withAccount []string
+	client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("X-Auth-Account")) > 0 {
+			withAccount = append(withAccount, fmt.Sprintf("%s %s", r.Method, r.URL.Path))
+		}
+
+		records := strings.Contains(r.URL.Path, "/records")
+		switch {
+		case r.Method == http.MethodDelete, r.Method == http.MethodPatch && records:
+			w.WriteHeader(http.StatusAccepted)
+		case records:
+			_, _ = io.WriteString(w, recordAnswer)
+		case r.URL.Path == "/api/dns_zones":
+			_, _ = io.WriteString(w, `{"dns_zones":[]}`)
+		default:
+			_, _ = io.WriteString(w, zoneAnswer)
+		}
+	})
+	ttl := 600
+
+	_, listErr := client.Zones.List(t.Context())
+	_, getErr := client.Zones.Get(t.Context(), "z")
+	_, switchErr := client.Zones.SetDNSSEC(t.Context(), "z", true)
+	deleteErr := client.Zones.Delete(t.Context(), "z")
+	_, recordErr := client.Records.Get(t.Context(), "z", "r")
+	_, createErr := client.Records.Create(t.Context(), "z", models.RecordCreate{Name: "www", Value: "192.0.2.1"})
+	updateErr := client.Records.Update(t.Context(), "z", "r", models.RecordUpdate{TTL: &ttl})
+	removeErr := client.Records.Delete(t.Context(), "z", "r")
+
+	for _, err := range []error{listErr, getErr, switchErr, deleteErr, recordErr, createErr, updateErr, removeErr} {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, withAccount)
+}
+
+func TestZonesSetDNSSEC_SendsTheSwitch(t *testing.T) {
+	const signed = `{"dns_zone":{"id":"z","name":"example.org","dnssec":true,"nameservers":["ns1.example.net"],"records":[],
+		"dnssec_data":{"Enabled":true,"DsRecord":"example.org. 3600 IN DS 12345 13 2 0123ABCD","Digest":"0123ABCD",
+		"DigestType":"SHA256 (2)","Algorithm":13,"PublicKey":"AAAA","KeyTag":12345,"Flags":257,"DsConfigured":false}}}`
+
+	tests := []struct {
+		name        string
+		on          bool
+		answer      string
+		expected    string
+		expectedKey bool
+	}{
+		{
+			name:        "on",
+			on:          true,
+			answer:      signed,
+			expected:    `{"dns_zone":{"dnssec":true}}`,
+			expectedKey: true,
+		},
+		{
+			name:     "off",
+			on:       false,
+			answer:   zoneAnswer,
+			expected: `{"dns_zone":{"dnssec":false}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				got  *http.Request
+				body []byte
+			)
+			client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+				got = r
+				body, _ = io.ReadAll(r.Body)
+				_, _ = io.WriteString(w, tt.answer)
+			})
+
+			actual, err := client.Zones.SetDNSSEC(t.Context(), "z", tt.on)
+
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPatch, got.Method)
+			assert.Equal(t, "/api/dns_zones/z", got.URL.Path)
+			assert.JSONEq(t, tt.expected, string(body))
+			assert.Equal(t, tt.on, actual.DNSSEC)
+			assert.Equal(t, tt.expectedKey, actual.DNSSECKey() != nil)
+		})
+	}
+}
+
+func TestZonesDelete_RemovesTheZone(t *testing.T) {
+	tests := []struct {
+		name string
+		// statuses are the answers in turn, the last one again once they run out.
+		statuses         []int
+		expectedErr      error
+		expectedText     string
+		expectedRequests int
+	}{
+		{
+			name:             "a 202 with an empty body",
+			statuses:         []int{http.StatusAccepted},
+			expectedRequests: 1,
+		},
+		{
+			name:             "an ID no zone has",
+			statuses:         []int{http.StatusNotFound},
+			expectedErr:      ErrNotFound,
+			expectedRequests: 1,
+		},
+		{
+			name:             "a 404 after a 500",
+			statuses:         []int{http.StatusInternalServerError, http.StatusNotFound},
+			expectedErr:      ErrNotFound,
+			expectedText:     "; an earlier attempt may have removed it",
+			expectedRequests: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			client := newServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+				got = append(got, fmt.Sprintf("%s %s", r.Method, r.URL.Path))
+				w.WriteHeader(tt.statuses[min(len(got), len(tt.statuses))-1])
+			}, WithRetryWait(0))
+
+			err := client.Zones.Delete(t.Context(), "z")
+
+			require.ErrorIs(t, err, tt.expectedErr)
+			if tt.expectedText != "" {
+				assert.Contains(t, err.Error(), tt.expectedText)
+			}
+			assert.Equal(t, slices.Repeat([]string{"DELETE /api/dns_zones/z"}, tt.expectedRequests), got)
+		})
+	}
 }

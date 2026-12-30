@@ -200,7 +200,7 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 		{
 			name:     "a 300, which is no refusal",
 			status:   http.StatusMultipleChoices,
-			expected: "superspace: POST /api/dns_zones/z/records: 300 Multiple Choices; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 300 Multiple Choices; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a 422, which refuses it",
@@ -215,7 +215,7 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 		{
 			name:     "a 500",
 			status:   http.StatusInternalServerError,
-			expected: "superspace: POST /api/dns_zones/z/records: 500 Internal Server Error; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 500 Internal Server Error; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a 501, which says the API cannot do it",
@@ -225,22 +225,22 @@ func TestAPIError_SaysWhenACreateMayBeStored(t *testing.T) {
 		{
 			name:     "a 520, which a proxy can give for a server that did not answer it",
 			status:   520,
-			expected: "superspace: POST /api/dns_zones/z/records: 520; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 520; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a 502",
 			status:   http.StatusBadGateway,
-			expected: "superspace: POST /api/dns_zones/z/records: 502 Bad Gateway; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 502 Bad Gateway; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a 503",
 			status:   http.StatusServiceUnavailable,
-			expected: "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a 504",
 			status:   http.StatusGatewayTimeout,
-			expected: "superspace: POST /api/dns_zones/z/records: 504 Gateway Timeout; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: 504 Gateway Timeout; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 	}
 
@@ -273,7 +273,7 @@ func TestAPIError_PutsItsPartsInOneOrder(t *testing.T) {
 		cause:      io.ErrUnexpectedEOF,
 	}
 
-	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable: busy; try later: unexpected EOF (overloaded) (after 2 attempts); the API asks to wait 2m0s, and the client waits at most 1m0s; the API may have stored the record, so read the zone before creating it again")
+	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: 503 Service Unavailable: busy; try later: unexpected EOF (overloaded) (after 2 attempts); the API asks to wait 2m0s, and the client waits at most 1m0s; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again")
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.ErrorIs(t, err, ErrMaybeStored)
 }
@@ -410,7 +410,7 @@ func TestAPIError_SaysThatAnEarlierAttemptMayHaveRemovedTheRecord(t *testing.T) 
 		{
 			name:     "the earlier attempt was answered 503",
 			first:    http.StatusServiceUnavailable,
-			expected: "; an earlier attempt may have removed the record",
+			expected: "; an earlier attempt may have removed it",
 		},
 		{
 			name:     "the earlier attempt was refused with a 429",

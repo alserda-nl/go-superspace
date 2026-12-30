@@ -17,14 +17,14 @@ const recordKey = "dns_record"
 
 // Get returns a record.
 func (a *RecordsArea) Get(ctx context.Context, zoneID, recordID string) (*models.Record, error) {
-	return callFor[*models.Record](ctx, a.client, http.MethodGet, recordPath(zoneID, recordID), nil, nil, recordKey)
+	return callFor[*models.Record](ctx, a.client, http.MethodGet, recordPath(zoneID, recordID), nil, nil, nil, recordKey)
 }
 
 // Create adds a record, also when the zone holds an equal one, and returns it as the API stored
 // it. An error for which errors.Is(err, ErrMaybeStored) holds means the API may have stored the
 // record. Package normalize gives the form of a name and a value to send.
 func (a *RecordsArea) Create(ctx context.Context, zoneID string, record models.RecordCreate) (*models.Record, error) {
-	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, map[string]any{recordKey: record}, recordKey)
+	return callFor[*models.Record](ctx, a.client, http.MethodPost, recordsPath(zoneID), nil, nil, map[string]any{recordKey: record}, recordKey)
 }
 
 // Update changes the fields of a record that change sets.

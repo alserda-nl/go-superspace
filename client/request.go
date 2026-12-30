@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,10 +47,10 @@ const (
 
 // callFor sends a call and returns the answer's member name, which must hold each of the required
 // fields; when the member is a list, each of its entries must.
-func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, body any, name string, required ...string) (T, error) {
+func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, header http.Header, body any, name string, required ...string) (T, error) {
 	var none T
 
-	got, err := c.call(ctx, method, segments, query, body)
+	got, err := c.call(ctx, method, segments, query, header, body)
 	if err != nil {
 		return none, err
 	}
@@ -70,7 +71,7 @@ func callFor[T any](ctx context.Context, c *Client, method string, segments []st
 // callWithoutResult sends a call whose answer holds nothing to read. A body that is not JSON is
 // the page of something other than the API, so it fails.
 func (c *Client) callWithoutResult(ctx context.Context, method string, segments []string, body any) error {
-	got, err := c.call(ctx, method, segments, nil, body)
+	got, err := c.call(ctx, method, segments, nil, nil, body)
 	if err != nil {
 		return err
 	}
@@ -81,9 +82,9 @@ func (c *Client) callWithoutResult(ctx context.Context, method string, segments 
 	return nil
 }
 
-// call sends a request to the API path made of segments, with body as JSON when there is one,
-// and returns the answer.
-func (c *Client) call(ctx context.Context, method string, segments []string, query url.Values, body any) (*answer, error) {
+// call sends a request to the API path made of segments, with header among its headers and body
+// as JSON when there is one, and returns the answer.
+func (c *Client) call(ctx context.Context, method string, segments []string, query url.Values, header http.Header, body any) (*answer, error) {
 	address, err := c.apiURL(segments, query)
 	if err != nil {
 		return nil, err
@@ -96,7 +97,7 @@ func (c *Client) call(ctx context.Context, method string, segments []string, que
 		}
 	}
 
-	return c.exchange(ctx, method, address, content)
+	return c.exchange(ctx, method, address, header, content)
 }
 
 // answer is what a request got back, read whole.
@@ -121,7 +122,7 @@ func (a *answer) describe() string {
 }
 
 // errorf returns an error about an answer that is a success, led by its request as every error of
-// a call is. The API answered a create with a success, so its record is most likely stored.
+// a call is. The API answered a create with a success, so what it creates is most likely stored.
 func (a *answer) errorf(format string, args ...any) error {
 	err := fmt.Errorf("superspace: %s %s: %w", a.method, a.path, fmt.Errorf(format, args...))
 	switch a.method {
@@ -271,9 +272,9 @@ func callOf(req *http.Request) *callInfo {
 // exchange sends one request, with content as its JSON body when it is not nil, and returns the
 // answer. One that is no success becomes an *APIError, a redirect the client does not follow too,
 // and one longer than answerLimit fails.
-func (c *Client) exchange(ctx context.Context, method string, address *url.URL, content []byte) (*answer, error) {
+func (c *Client) exchange(ctx context.Context, method string, address *url.URL, header http.Header, content []byte) (*answer, error) {
 	path := address.EscapedPath()
-	request, err := c.newRequest(ctx, method, address, content)
+	request, err := c.newRequest(ctx, method, address, header, content)
 	if err != nil {
 		return nil, fmt.Errorf("superspace: %s %s: %w", method, path, err)
 	}
@@ -318,8 +319,9 @@ func (c *Client) exchange(ctx context.Context, method string, address *url.URL, 
 	return got, nil
 }
 
-// newRequest returns the request of a new call, with content as its JSON body when it is not nil.
-func (c *Client) newRequest(ctx context.Context, method string, address *url.URL, content []byte) (*http.Request, error) {
+// newRequest returns the request of a new call, with header among its headers and content as its
+// JSON body when it is not nil.
+func (c *Client) newRequest(ctx context.Context, method string, address *url.URL, header http.Header, content []byte) (*http.Request, error) {
 	var body io.Reader
 	if content != nil {
 		// A bytes.Reader lets the retries send the body again.
@@ -332,6 +334,7 @@ func (c *Client) newRequest(ctx context.Context, method string, address *url.URL
 		return nil, err
 	}
 
+	maps.Copy(request.Header, header)
 	request.Header.Set("Accept", jsonMediaType)
 	if content != nil {
 		request.Header.Set("Content-Type", jsonMediaType)

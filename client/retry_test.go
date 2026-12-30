@@ -615,7 +615,7 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 			name:     "a POST whose answer did not come",
 			method:   http.MethodPost,
 			failure:  io.ErrUnexpectedEOF,
-			expected: "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:     "a POST that reached no server",
@@ -631,7 +631,7 @@ func TestCall_ACreateWithoutAnAnswerSaysTheRecordMayBeStored(t *testing.T) {
 				Net: "tcp",
 				Err: errors.New("connection reset by peer"),
 			},
-			expected: "superspace: POST /api/dns_zones/z/records: read tcp: connection reset by peer; the API may have stored the record, so read the zone before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: read tcp: connection reset by peer; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
 			name:   "a POST that reached no proxy",
@@ -819,7 +819,7 @@ func TestCall_ACreatesWarningOutlastsATransportsOwnURLError(t *testing.T) {
 
 	_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 
-	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored the record, so read the zone before creating it again")
+	assert.EqualError(t, err, "superspace: POST /api/dns_zones/z/records: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again")
 	assert.ErrorIs(t, err, ErrMaybeStored)
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
