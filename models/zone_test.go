@@ -175,16 +175,22 @@ func TestZone_DNSSECKeyNeedsEachOfItsSevenMembers(t *testing.T) {
 		apply func(key map[string]any, member string)
 	}{
 		{
-			name:  "missing",
-			apply: func(key map[string]any, member string) { delete(key, member) },
+			name: "missing",
+			apply: func(key map[string]any, member string) {
+				delete(key, member)
+			},
 		},
 		{
-			name:  "null",
-			apply: func(key map[string]any, member string) { key[member] = nil },
+			name: "null",
+			apply: func(key map[string]any, member string) {
+				key[member] = nil
+			},
 		},
 		{
-			name:  "an empty text",
-			apply: func(key map[string]any, member string) { key[member] = "" },
+			name: "an empty text",
+			apply: func(key map[string]any, member string) {
+				key[member] = ""
+			},
 		},
 	}
 

@@ -83,7 +83,9 @@ func (s *targetStage) nothing_was_written() *targetStage {
 
 func (s *targetStage) the_test_zone_at_the_real_api(zoneID string) *targetStage {
 	s.guard = guard{
-		zoneID: func() string { return zoneID },
+		zoneID: func() string {
+			return zoneID
+		},
 		next: transportFunc(func(request *http.Request) (*http.Response, error) {
 			s.passed = append(s.passed, fmt.Sprintf("%s %s", request.Method, request.URL))
 
@@ -121,11 +123,14 @@ func (s *targetStage) it_was_refused() *targetStage {
 // The name ends in .invalid, which no resolver knows: without the guard the two requests end in
 // another error, and still reach nothing.
 func (s *targetStage) a_client_and_raws_sender_delete_a_zone_outside_this_machine() *targetStage {
-	const elsewhere = "https://example.invalid/api"
+	const (
+		elsewhere = "https://example.invalid/api"
+		zone      = "https://example.invalid/api/dns_zones/z"
+	)
 
 	s.clientErr = s.newClient(fakesuperspace.APIKey, client.WithEndpoint(elsewhere)).Zones.Delete(s.t.Context(), "z")
 
-	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodDelete, elsewhere+"/dns_zones/z", http.NoBody)
+	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodDelete, zone, http.NoBody)
 	s.require.NoError(err)
 
 	response, err := sender().Do(request)

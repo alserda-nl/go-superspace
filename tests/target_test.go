@@ -107,11 +107,6 @@ func TestTarget_ARecordFromBeforeIsNeverChanged(t *testing.T) {
 }
 
 func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T) {
-	const (
-		zones   = realEndpoint + "/dns_zones"
-		records = zones + "/test-zone/records"
-	)
-
 	cases := []struct {
 		name    string
 		method  string
@@ -121,31 +116,31 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 		{
 			name:    "a read of every zone",
 			method:  http.MethodGet,
-			address: zones,
+			address: "https://control.superspace.nl/api/dns_zones",
 			sent:    true,
 		},
 		{
 			name:    "a read of another zone",
 			method:  http.MethodGet,
-			address: zones + "/other",
+			address: "https://control.superspace.nl/api/dns_zones/other",
 			sent:    true,
 		},
 		{
 			name:    "a record made in the test zone",
 			method:  http.MethodPost,
-			address: records,
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records",
 			sent:    true,
 		},
 		{
 			name:    "a record changed in the test zone",
 			method:  http.MethodPatch,
-			address: records + "/r",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
 			sent:    true,
 		},
 		{
 			name:    "a record deleted in the test zone",
 			method:  http.MethodDelete,
-			address: records + "/r",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
 			sent:    true,
 		},
 		{
@@ -157,57 +152,57 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 		{
 			name:    "a zone made",
 			method:  http.MethodPost,
-			address: zones,
+			address: "https://control.superspace.nl/api/dns_zones",
 		},
 		{
 			name:    "the test zone signed",
 			method:  http.MethodPatch,
-			address: zones + "/test-zone",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone",
 		},
 		{
 			name:    "the test zone deleted",
 			method:  http.MethodDelete,
-			address: zones + "/test-zone",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone",
 		},
 		{
 			name:    "a record made in another zone",
 			method:  http.MethodPost,
-			address: zones + "/other/records",
+			address: "https://control.superspace.nl/api/dns_zones/other/records",
 		},
 		{
 			name:    "a record deleted in another zone",
 			method:  http.MethodDelete,
-			address: zones + "/other/records/r",
+			address: "https://control.superspace.nl/api/dns_zones/other/records/r",
 		},
 		{
 			name:    "a path that climbs out of the records",
 			method:  http.MethodDelete,
-			address: records + "/..",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/..",
 		},
 		{
 			name:    "a path that climbs out behind an escaped slash",
 			method:  http.MethodDelete,
-			address: records + "/r%2F..%2F..",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r%2F..%2F..",
 		},
 		{
 			name:    "a doubled slash",
 			method:  http.MethodDelete,
-			address: records + "//r",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records//r",
 		},
 		{
 			name:    "the test zone, with a record's path as a fragment",
 			method:  http.MethodDelete,
-			address: zones + "/test-zone#/records/r",
+			address: "https://control.superspace.nl/api/dns_zones/test-zone#/records/r",
 		},
 		{
 			name:    "the test zone, with a letter of the path escaped",
 			method:  http.MethodDelete,
-			address: realEndpoint + "/dns%5Fzones/test-zone",
+			address: "https://control.superspace.nl/api/dns%5Fzones/test-zone",
 		},
 		{
 			name:    "a path the API does not have",
 			method:  http.MethodDelete,
-			address: realEndpoint + "/nope",
+			address: "https://control.superspace.nl/api/nope",
 		},
 		{
 			name:    "the path of the records on another host",
@@ -245,7 +240,7 @@ func TestTarget_NothingIsWrittenBeforeTheTestZoneIsRead(t *testing.T) {
 
 	given.the_test_zone_at_the_real_api("")
 
-	when.the_guard_gets(http.MethodPost, realEndpoint+"/dns_zones//records")
+	when.the_guard_gets(http.MethodPost, "https://control.superspace.nl/api/dns_zones//records")
 
 	then.it_was_refused()
 }

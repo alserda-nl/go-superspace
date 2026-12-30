@@ -75,30 +75,39 @@ The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its recor
 ## Zones and DNSSEC
 
 ```go
-zone, err := apiClient.Zones.Create(ctx, accountID, "example.org")
+// A new zone goes in an account, and every zone carries the ID of its account.
+existing, err := apiClient.Zones.ByName(ctx, "example.com")
 if err != nil {
 	log.Fatal(err)
 }
 
-signed, err := apiClient.Zones.SetDNSSEC(ctx, zone.ID, true)
+zone, err := apiClient.Zones.Create(ctx, existing.Account.ID, "example.org")
 if err != nil {
 	log.Fatal(err)
 }
-if key := signed.DNSSECKey(); key != nil {
-	log.Printf("the DS record for the registry: %s", key.DSRecord)
-}
-
-if err := apiClient.Zones.Delete(ctx, zone.ID); err != nil {
-	log.Fatal(err)
-}
+log.Printf("%s is served by %v", zone.Name, zone.Nameservers)
 ```
 
-- **A create needs the ID of the account** the zone goes in. Every zone of the list carries the ID of its account. The API answers an account ID it does not know with a 401, as it answers a wrong key.
-- **The API makes a zone for a registrable name only,** one directly under an extension, such as `example.org`. A name below a zone, and a name with a dot at its end, are refused with the code `invalid_zone`. A name has one zone.
+```go
+signed, err := apiClient.Zones.SetDNSSEC(ctx, existing.ID, true)
+if err != nil {
+	log.Fatal(err)
+}
+
+key := signed.DNSSECKey()
+if key == nil {
+	log.Fatalf("the zone is signed, but its key could not be read: %s", signed.DNSSECData)
+}
+log.Printf("the DS record for the registry: %s", key.DSRecord)
+```
+
+- **A create needs the ID of the account** the zone goes in: the `Account.ID` of a zone that account holds. The client has no call for accounts, so for an account without a zone the ID comes from elsewhere. The API answers an account ID it does not know with a 401, as it answers a wrong key.
+- **The API makes a zone for a registrable name only,** such as `example.org`, and stores the name in lower case. A name below one, such as `www.example.org`, and a name with a dot at its end are refused with the code `invalid_zone`. A name that has a zone already is refused with that code too; the message, such as `Name is already in use`, says which of them it is.
+- **The client does not check that a new zone's `Nameservers` are filled.** Check the list before the name servers go to a registrar, and read the zone again with `Zones.Get` when it is empty.
 - **Signing a zone is half of DNSSEC.** A signed zone validates only once the registry holds the DS record of its key, and the client does not put it there. `Zone.DNSSECKey` returns the key with that record.
-- **Unsigning or deleting a zone while the registry holds its DS record makes the name fail** for validating resolvers. `Zones.SetDNSSEC` and `Zones.Delete` do not look at the registry.
-- **`Zones.Delete` deletes the zone with every record in it.** The API does not ask whether the zone still holds records.
-- **`Zone.DNSSECKey` returns the whole key or nil.** It is nil for a zone that is not signed, and also when the API's key lacks a field, so that half a key is never passed on. `Zone.DNSSEC` says whether the zone is signed.
+- **Unsigning a zone, or deleting it, while the registry holds its DS record makes the name fail** for validating resolvers. `Zones.SetDNSSEC` and `Zones.Delete` do not look at the registry.
+- **`Zones.Delete(ctx, zone.ID)` deletes the zone with every record in it, and the name stops resolving.** The API does not ask whether the zone still holds records. By its documentation it refuses a zone that still has a site or a domain linked to it, or a redirect, with a 422 and the message `Unable to delete, has linked sites.` or `Unable to delete, has redirects.`
+- **`Zone.DNSSECKey` returns the whole key or nil.** It is nil for a zone that is not signed, and also when a field of the API's key is missing, empty or in another form, so that half a key is never passed on. `Zone.DNSSEC` says whether the zone is signed, and `Zone.DNSSECData` holds the key as the API sent it.
 
 ## Options
 
@@ -120,6 +129,7 @@ client.New(key,
 - `WithRateLimitTimeout` bounds the waits while the API answers nothing but 429: once they add up to it, the call fails with the 429, and so does each later call that gets one. It bounds the waits, not the attempts; a call's context bounds the whole call and ends a wait.
 - The waits are added up from zero again when the API answers something else, or that long after the last refused attempt the client waited for.
 - The default outlasts the 10 minutes in which the API's documentation counts its limit of 600 requests. `WithRateLimitTimeout(0)` returns the first 429 at once.
+- By the API's documentation it also counts the zones made in an hour, 300 at most, and answers a create over that with a 429 as well. The default does not outlast that hour, and the client's other requests wait along: for many zone creates, use a client of its own with a short `WithRateLimitTimeout`.
 
 ### When the API fails (a 500, 502, 503 or 504)
 
@@ -157,7 +167,7 @@ A redirect is followed only to the endpoint's scheme and host, and only when it 
 | `client.ErrUnauthorized` | a 401. A zone create gets one too for an account ID the API does not know |
 | `client.ErrMaybeStored` | a create failed after its request left and was not refused with a 4xx or a 501: the API may have stored the record or made the zone |
 | `client.ErrZoneNotFound`, `client.ErrAmbiguousZone` | `Zones.ByName` or `client.ZoneByName` found no zone, or more than one |
-| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`, or holds `/` or `\`, or a zone create with an account ID that is empty or holds a control character; nothing is sent |
+| `client.ErrInvalidArgument` | a call with a zone or record ID that is empty, `.` or `..`, or holds `/` or `\`, or a zone create with an account ID that is empty, or holds white space or a control character; nothing is sent |
 | `client.ErrInvalidConfig` | `client.New` got a key or an option it cannot use, such as an empty key or an `http` endpoint on another machine |
 
 ## Comparing names and values
@@ -187,7 +197,9 @@ func TestSomething(t *testing.T) {
 
 The fake keeps zones and records in memory and stops when the test ends. `SeedRecord` stores a record as given, `FailNext` and `FailNextAfterWrite` answer the next requests with a status, and `Requests` returns what the fake received.
 
-`fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. The fake makes a zone for every name of two labels, where the API knows which extensions exist: seed a zone whose name has more labels. A zone that is signed in the fake gets a made-up key, and a new one each time it goes from unsigned to signed.
+`fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. Where the API knows which extensions exist, the fake creates a zone for a name of two labels, whatever its extension, except `.example`, `.invalid`, `.localhost` and `.test`. `SeedZone` checks no name, so it makes a zone for any other name, such as `example.co.uk`.
+
+Sign a zone with `Zones.SetDNSSEC`: it gets a made-up key, and a new one each time it goes from unsigned to signed. A zone that holds a record with a `Site`, or one locked with `LockForRedirect`, refuses its delete, and a new zone has its name servers at once.
 
 ## Testing against a test zone
 
@@ -205,6 +217,7 @@ By the API's documentation a key reaches every zone its user reaches, so the mar
 - Every record the tests make has the run's label in its name or its value, such as `t-0a1b2c`, new for every run.
 - They never change or delete a record that was in the zone before they started, and check at the end of each test that the zone holds what it held before.
 - They refuse to start in a zone that holds records with such a label. After a run that was cut off, delete those records first.
+- Outside the machine they run on, the tests only read, and write records of the test zone: everything `tests/` sends passes a transport that refuses any other request, so no test makes, signs or deletes a zone there. The scenarios for those three calls run against the fake only.
 - A run can use up the API's request limit, so leave time between two runs.
 
 ## Development

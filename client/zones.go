@@ -135,9 +135,9 @@ func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models
 	return zone, nil
 }
 
-// SetDNSSEC switches the signing of a zone on or off and returns the zone as the API answers it,
-// with its key when it is signed. It does not look at the registry: a signed zone validates only once
-// the registry holds its DS record, and unsigning one whose DS record is there makes the name fail.
+// SetDNSSEC switches the signing of a zone and returns it as the API answers, with its key when it is
+// signed. It does not look at the registry: a signed zone validates only once the registry holds its
+// DS record, and unsigning one whose DS record is there makes the name fail for validating resolvers.
 func (a *ZonesArea) SetDNSSEC(ctx context.Context, zoneID string, on bool) (*models.Zone, error) {
 	state, other := "on", "not signed"
 	if !on {
