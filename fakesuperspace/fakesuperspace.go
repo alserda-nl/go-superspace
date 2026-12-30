@@ -1,8 +1,7 @@
 // Package fakesuperspace is an in-memory Superspace DNS API for tests.
 // It serves the calls that package client makes; every other path or method gets the answer of an unknown path.
 // It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it. Where the API's answer
-// is not known the fake follows a rule of its own, marked as such in the code. One of them: a create
-// makes a zone for every name of two labels, so seed a zone whose name has more.
+// is not known the fake follows a rule of its own, marked as such in the code.
 package fakesuperspace
 
 import (
@@ -95,7 +94,8 @@ func (s *Server) stop() {
 	}
 }
 
-// SeedZone adds a new, empty zone. A name seeded twice gives two zones with that name.
+// SeedZone adds a new, empty zone without checking its name, so it takes a name that a create refuses,
+// such as one of three labels. A name seeded twice gives two zones with that name.
 func (s *Server) SeedZone(name string) models.Zone {
 	s.t.Helper()
 	s.mu.Lock()
@@ -148,8 +148,8 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 	return seeded
 }
 
-// LockForRedirect makes the record refuse a change and a delete, as Superspace's API documentation
-// says a domain redirect's record does.
+// LockForRedirect makes the record refuse a change and a delete, and its zone a delete, as
+// Superspace's API documentation says of a domain redirect's record.
 func (s *Server) LockForRedirect(zoneID, recordID string) {
 	s.t.Helper()
 	s.mu.Lock()
