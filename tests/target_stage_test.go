@@ -1,8 +1,11 @@
 package e2e
 
 import (
+	"net/http"
 	"testing"
 
+	"github.com/alserda-nl/go-superspace/client"
+	"github.com/alserda-nl/go-superspace/fakesuperspace"
 	"github.com/alserda-nl/go-superspace/models"
 )
 
@@ -11,6 +14,10 @@ type targetStage struct {
 	*stage
 
 	zone models.Zone
+	// guarded is a client as the scenarios get it at the real API.
+	guarded *client.Client
+	// refusals are the errors of its zone writes.
+	refusals []error
 }
 
 func newTargetStage(t *testing.T) (*targetStage, *targetStage, *targetStage) {
@@ -67,5 +74,55 @@ func (s *targetStage) it_is_refused_because(reason string) *targetStage {
 
 func (s *targetStage) nothing_was_written() *targetStage {
 	s.nothingWasWritten()
+	return s
+}
+
+func (s *targetStage) a_client_as_the_scenarios_get_it_at_the_real_api() *targetStage {
+	s.guarded = s.newClient(s.target.key(), withoutZoneWrites())
+	return s
+}
+
+func (s *targetStage) it_creates_signs_and_deletes_a_zone() *targetStage {
+	_, createErr := s.guarded.Zones.Create(s.t.Context(), fakesuperspace.AccountID, "example.org")
+	_, signErr := s.guarded.Zones.SetDNSSEC(s.t.Context(), s.target.zone.ID, true)
+	deleteErr := s.guarded.Zones.Delete(s.t.Context(), s.target.zone.ID)
+
+	s.refusals = []error{createErr, signErr, deleteErr}
+	return s
+}
+
+func (s *targetStage) each_is_refused_before_a_request() *targetStage {
+	for _, err := range s.refusals {
+		s.assert.ErrorContains(err, "would change a zone at the real API")
+	}
+
+	s.nothingWasWritten()
+	return s
+}
+
+func (s *targetStage) only_a_request_that_changes_a_zone_is_refused() *targetStage {
+	requests := []struct {
+		method   string
+		path     string
+		expected bool
+	}{
+		{method: http.MethodPost, path: "/api/dns_zones", expected: true},
+		{method: http.MethodPatch, path: "/api/dns_zones/z", expected: true},
+		{method: http.MethodDelete, path: "/api/dns_zones/z", expected: true},
+		{method: http.MethodPut, path: "/api/dns_zones/z", expected: true},
+		{method: http.MethodPost, path: "/dns_zones", expected: true},
+		{method: http.MethodDelete, path: "/dns_zones/z?force=1", expected: true},
+		{method: http.MethodGet, path: "/api/dns_zones"},
+		{method: http.MethodGet, path: "/api/dns_zones/z"},
+		{method: http.MethodPost, path: "/api/dns_zones/z/records"},
+		{method: http.MethodPatch, path: "/api/dns_zones/z/records/r"},
+		{method: http.MethodDelete, path: "/api/dns_zones/z/records/r"},
+		{method: http.MethodDelete, path: "/api/nope"},
+	}
+
+	for _, request := range requests {
+		s.assert.Equal(request.expected, writesZone(request.method, request.path), "%s %s", request.method, request.path)
+	}
+
 	return s
 }

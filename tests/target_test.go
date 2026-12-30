@@ -104,3 +104,15 @@ func TestTarget_ARecordFromBeforeIsNeverChanged(t *testing.T) {
 	then.it_is_refused_because("was in the zone before the tests").
 		and().nothing_was_written()
 }
+
+func TestTarget_AZoneWriteIsRefusedAtTheRealAPI(t *testing.T) {
+	// The real API's key reaches every zone of its account, so there the scenarios' clients only read zones.
+	given, when, then := newTargetStage(t)
+
+	given.a_client_as_the_scenarios_get_it_at_the_real_api()
+
+	when.it_creates_signs_and_deletes_a_zone()
+
+	then.each_is_refused_before_a_request().
+		and().only_a_request_that_changes_a_zone_is_refused()
+}
