@@ -1,7 +1,8 @@
 // Package fakesuperspace is an in-memory Superspace DNS API for tests.
 // It serves the calls that package client makes; every other path or method gets the answer of an unknown path.
 // It answers /api/dns_zones, /api/dns_zones/{zone} and the records under it. Where the API's answer
-// is not known the fake follows a rule of its own, marked as such in the code.
+// is not known the fake follows a rule of its own, marked as such in the code. One of them: a create
+// makes a zone for every name of two labels, so seed a zone whose name has more.
 package fakesuperspace
 
 import (
@@ -27,6 +28,9 @@ import (
 // APIKey is the only key the fake accepts, sent as "Authorization: Bearer <key>".
 const APIKey = "fake-api-key" //nolint:gosec // the fake's own key, not a secret
 
+// AccountID is the ID of the fake's one account: every zone is in it, and a create takes no other.
+const AccountID = "0a000000-0000-4000-8000-000000000001"
+
 // Request is a request the fake received.
 type Request struct {
 	Method string
@@ -42,9 +46,11 @@ type Server struct {
 	t      testing.TB
 	routes *http.ServeMux
 
-	mu                 sync.Mutex
-	zones              []*zone
-	ids                int
+	mu    sync.Mutex
+	zones []*zone
+	ids   int
+	// keys counts the keys given out, so that each differs from the one before.
+	keys               int
 	requests           []Request
 	failures           []int
 	failuresAfterWrite []int
@@ -95,22 +101,7 @@ func (s *Server) SeedZone(name string) models.Zone {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := time.Now().UTC()
-	added := &zone{
-		Zone: models.Zone{
-			ID:   s.newID("0b000000"),
-			Name: name,
-			Account: models.Account{
-				ID:   "0a000000-0000-4000-8000-000000000001",
-				Name: "Example",
-			},
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		Nameservers: []string{"ns1.example.net", "ns2.example.net"},
-		Records:     []*storedRecord{},
-	}
-	s.zones = append(s.zones, added)
+	added := s.addZone(name)
 
 	var seeded models.Zone
 	s.copyAs(fmt.Sprintf("zone %q", name), added, &seeded)
