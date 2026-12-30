@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -234,7 +236,13 @@ func TestZoneByName_PicksTheOneZoneWithThatName(t *testing.T) {
 }
 
 // zoneAnswer is a zone as a read, a create and a switch answer it.
-const zoneAnswer = `{"dns_zone":{"id":"z","name":"example.org","dnssec":false,"dnssec_data":null,"nameservers":["ns1.example.net"],"records":[]}}`
+// A zone as the API answers a create, a switch and a read with it: not signed, and signed.
+const (
+	zoneAnswer   = `{"dns_zone":{"id":"z","name":"example.org","dnssec":false,"dnssec_data":null,"nameservers":["ns1.example.net"],"records":[]}}`
+	signedAnswer = `{"dns_zone":{"id":"z","name":"example.org","dnssec":true,"nameservers":["ns1.example.net"],"records":[],
+		"dnssec_data":{"Enabled":true,"DsRecord":"example.org. 3600 IN DS 12345 13 2 0123ABCD","Digest":"0123ABCD",
+		"DigestType":"SHA256 (2)","Algorithm":13,"PublicKey":"AAAA","KeyTag":12345,"Flags":257,"DsConfigured":false}}}`
+)
 
 func TestZonesCreate_SendsTheAccountAndTheName(t *testing.T) {
 	var (
@@ -279,6 +287,18 @@ func TestZonesCreate_RefusesAnAccountIDItCannotSend(t *testing.T) {
 			name:      "a tab inside it",
 			accountID: "account\t1",
 		},
+		{
+			name:      "a space at its end",
+			accountID: "account-1 ",
+		},
+		{
+			name:      "a space inside it",
+			accountID: "account 1",
+		},
+		{
+			name:      "a no-break space at its end",
+			accountID: "account-1\u00a0",
+		},
 	}
 
 	for _, tt := range tests {
@@ -314,6 +334,32 @@ func TestZonesCreate_A401NamesTheAccount(t *testing.T) {
 	assert.NotContains(t, recordErr.Error(), "account")
 }
 
+func TestZonesCreate_AFailureNamesTheZoneAndTheAccount(t *testing.T) {
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"errors":["Name is already in use"],"code":"invalid_zone"}`)
+	})
+
+	_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, "invalid_zone", apiErr.Code)
+	assert.EqualError(t, err, `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: 422 Unprocessable Entity: Name is already in use (invalid_zone)`)
+}
+
+func TestZonesCreate_AFailureDoesNotShowAKeySentAsTheAccountOrTheName(t *testing.T) {
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	_, err := client.Zones.Create(t.Context(), testKey, testKey)
+
+	require.ErrorIs(t, err, ErrUnauthorized)
+	assert.NotContains(t, err.Error(), testKey)
+}
+
 func TestZonesCreate_IsSentOnceAfterA5xx(t *testing.T) {
 	requests := 0
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -324,8 +370,26 @@ func TestZonesCreate_IsSentOnceAfterA5xx(t *testing.T) {
 	_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
 
 	require.ErrorIs(t, err, ErrMaybeStored)
-	assert.Contains(t, err.Error(), "the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again")
 	assert.Equal(t, 1, requests)
+}
+
+func TestZonesCreate_SendsTheAccountAgainAfterA429(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		next := &recordingTransport{responses: []*http.Response{
+			refusal(),
+			stubResponse(http.StatusOK, http.Header{"Content-Type": {"application/json"}}, zoneAnswer),
+		}}
+		client := newStubbedClient(t, next)
+
+		_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+
+		require.NoError(t, err)
+		require.Len(t, next.requests, 2)
+		for _, sent := range next.requests {
+			assert.Equal(t, []string{"account-1"}, sent.Header.Values("X-Auth-Account"))
+		}
+		assert.Equal(t, slices.Repeat([]string{`{"dns_zone":{"name":"example.org"}}`}, 2), next.bodies)
+	})
 }
 
 func TestZones_OnlyACreateSendsTheAccount(t *testing.T) {
@@ -353,7 +417,7 @@ func TestZones_OnlyACreateSendsTheAccount(t *testing.T) {
 
 	_, listErr := client.Zones.List(t.Context())
 	_, getErr := client.Zones.Get(t.Context(), "z")
-	_, switchErr := client.Zones.SetDNSSEC(t.Context(), "z", true)
+	_, switchErr := client.Zones.SetDNSSEC(t.Context(), "z", false)
 	deleteErr := client.Zones.Delete(t.Context(), "z")
 	_, recordErr := client.Records.Get(t.Context(), "z", "r")
 	_, createErr := client.Records.Create(t.Context(), "z", models.RecordCreate{Name: "www", Value: "192.0.2.1"})
@@ -367,10 +431,6 @@ func TestZones_OnlyACreateSendsTheAccount(t *testing.T) {
 }
 
 func TestZonesSetDNSSEC_SendsTheSwitch(t *testing.T) {
-	const signed = `{"dns_zone":{"id":"z","name":"example.org","dnssec":true,"nameservers":["ns1.example.net"],"records":[],
-		"dnssec_data":{"Enabled":true,"DsRecord":"example.org. 3600 IN DS 12345 13 2 0123ABCD","Digest":"0123ABCD",
-		"DigestType":"SHA256 (2)","Algorithm":13,"PublicKey":"AAAA","KeyTag":12345,"Flags":257,"DsConfigured":false}}}`
-
 	tests := []struct {
 		name        string
 		on          bool
@@ -381,7 +441,7 @@ func TestZonesSetDNSSEC_SendsTheSwitch(t *testing.T) {
 		{
 			name:        "on",
 			on:          true,
-			answer:      signed,
+			answer:      signedAnswer,
 			expected:    `{"dns_zone":{"dnssec":true}}`,
 			expectedKey: true,
 		},
@@ -415,6 +475,101 @@ func TestZonesSetDNSSEC_SendsTheSwitch(t *testing.T) {
 			assert.Equal(t, tt.expectedKey, actual.DNSSECKey() != nil)
 		})
 	}
+}
+
+func TestZonesSetDNSSEC_FailsWhenTheAnswerDoesNotShowTheSwitch(t *testing.T) {
+	tests := []struct {
+		name     string
+		on       bool
+		answer   string
+		expected string
+	}{
+		{
+			name:     "an answer without dnssec, which would read as a zone that is not signed",
+			on:       false,
+			answer:   `{"dns_zone":{"id":"z","records":[]}}`,
+			expected: `switching DNSSEC off: superspace: PATCH /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no dnssec: {"id":"z","records":[]}; the API may have carried this out`,
+		},
+		{
+			name:     "on, answered with a zone that is not signed",
+			on:       true,
+			answer:   zoneAnswer,
+			expected: "switching DNSSEC on: superspace: the API answered 200, and the zone z is not signed",
+		},
+		{
+			name:     "off, answered with a zone that is signed",
+			on:       false,
+			answer:   signedAnswer,
+			expected: "switching DNSSEC off: superspace: the API answered 200, and the zone z is signed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.answer)
+			})
+
+			zone, err := client.Zones.SetDNSSEC(t.Context(), "z", tt.on)
+
+			assert.Nil(t, zone)
+			assert.EqualError(t, err, tt.expected)
+		})
+	}
+}
+
+func TestZonesSetDNSSEC_AFailureSaysWhichWayItSwitched(t *testing.T) {
+	tests := []struct {
+		name             string
+		on               bool
+		status           int
+		expectedNotFound bool
+		expected         string
+	}{
+		{
+			name:             "an ID no zone has",
+			on:               true,
+			status:           http.StatusNotFound,
+			expectedNotFound: true,
+			expected:         "switching DNSSEC on: superspace: PATCH /api/dns_zones/z: 404 Not Found",
+		},
+		{
+			name:     "a 500 to every attempt",
+			on:       false,
+			status:   http.StatusInternalServerError,
+			expected: "switching DNSSEC off: superspace: PATCH /api/dns_zones/z: 500 Internal Server Error",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+			}, WithRetryWait(0))
+
+			_, err := client.Zones.SetDNSSEC(t.Context(), "z", tt.on)
+
+			require.ErrorContains(t, err, tt.expected)
+			assert.Equal(t, tt.expectedNotFound, errors.Is(err, ErrNotFound))
+		})
+	}
+}
+
+func TestZonesDelete_ARefusalCarriesTheAPIsText(t *testing.T) {
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"errors":["Unable to delete, has linked sites."]}`)
+	})
+
+	err := client.Zones.Delete(t.Context(), "z")
+
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode)
+	assert.Equal(t, []string{"Unable to delete, has linked sites."}, apiErr.Messages)
+	assert.Empty(t, apiErr.Code)
 }
 
 func TestZonesDelete_RemovesTheZone(t *testing.T) {

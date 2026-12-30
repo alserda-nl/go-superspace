@@ -771,6 +771,42 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
 		},
 		{
+			name:   "a zone create whose zone has no ID",
+			answer: `{"dns_zone":{}}`,
+			call: func(t *testing.T, client *Client) error {
+				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+				return err
+			},
+			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no id: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+		},
+		{
+			name:   "a zone create whose zone has no records",
+			answer: `{"dns_zone":{"id":"z"}}`,
+			call: func(t *testing.T, client *Client) error {
+				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+				return err
+			},
+			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z"}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+		},
+		{
+			name:   "a switch whose zone has no ID",
+			answer: `{"dns_zone":{}}`,
+			call: func(t *testing.T, client *Client) error {
+				_, err := client.Zones.SetDNSSEC(t.Context(), "z", true)
+				return err
+			},
+			expected: "switching DNSSEC on: superspace: PATCH /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no id: {}; the API may have carried this out",
+		},
+		{
+			name:   "a switch whose zone has no records",
+			answer: `{"dns_zone":{"id":"z","dnssec":true}}`,
+			call: func(t *testing.T, client *Client) error {
+				_, err := client.Zones.SetDNSSEC(t.Context(), "z", true)
+				return err
+			},
+			expected: `switching DNSSEC on: superspace: PATCH /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z","dnssec":true}; the API may have carried this out`,
+		},
+		{
 			name:   "a record read without an ID",
 			answer: `{"dns_record":{"name":"www"}}`,
 			call: func(t *testing.T, client *Client) error {

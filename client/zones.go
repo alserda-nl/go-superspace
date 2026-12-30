@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/alserda-nl/go-superspace/models"
 )
@@ -26,6 +25,8 @@ const (
 	zoneKey = "dns_zone"
 	// accountHeader carries the ID of the account a zone is created in.
 	accountHeader = "X-Auth-Account"
+	// dnssecMember says in a request and in an answer whether a zone is signed.
+	dnssecMember = "dnssec"
 )
 
 // ZonesArea holds the calls for zones.
@@ -112,11 +113,11 @@ func (a *ZonesArea) Get(ctx context.Context, zoneID string) (*models.Zone, error
 }
 
 // Create makes a zone in the account and returns it as the API made it, without records and
-// unsigned. The API makes a zone for a registrable name only, such as example.com. An error for
-// which errors.Is(err, ErrMaybeStored) holds means the API may have made the zone.
+// unsigned. accountID is the Account.ID of a zone the account holds; the API makes a zone for a
+// registrable name only, such as example.com. ErrMaybeStored means the API may have made the zone.
 func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models.Zone, error) {
-	if strings.TrimSpace(accountID) == "" || strings.ContainsFunc(accountID, unicode.IsControl) {
-		return nil, fmt.Errorf("%w: the account ID is empty or holds a control character, such as a line break at its end", ErrInvalidArgument)
+	if accountID == "" || strings.ContainsFunc(accountID, unsendable) {
+		return nil, fmt.Errorf("%w: the account ID is empty, or holds white space or a control character, such as a line break at its end", ErrInvalidArgument)
 	}
 
 	header := http.Header{accountHeader: {accountID}}
@@ -124,19 +125,36 @@ func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models
 
 	zone, err := callFor[*models.Zone](ctx, a.client, http.MethodPost, []string{zonesKey}, nil, header, body, zoneKey, "id", "records")
 	if errors.Is(err, ErrUnauthorized) {
-		return nil, fmt.Errorf("%w; the API answers this way too for an account ID it does not know", err)
+		err = fmt.Errorf("%w; the API answers this way too for an account ID it does not know", err)
+	}
+	if err != nil {
+		// Every create has the same path, so the error names what this one asked for.
+		return nil, fmt.Errorf("creating the zone %q in the account %q: %w", a.client.hide(name), a.client.hide(accountID), err)
 	}
 
-	return zone, err
+	return zone, nil
 }
 
 // SetDNSSEC switches the signing of a zone on or off and returns the zone as the API answers it,
 // with its key when it is signed. It does not look at the registry: a signed zone validates only once
-// the registry holds its DS record, and unsigning one whose DS record is there breaks the name.
+// the registry holds its DS record, and unsigning one whose DS record is there makes the name fail.
 func (a *ZonesArea) SetDNSSEC(ctx context.Context, zoneID string, on bool) (*models.Zone, error) {
-	body := map[string]any{zoneKey: map[string]bool{"dnssec": on}}
+	state, other := "on", "not signed"
+	if !on {
+		state, other = "off", "signed"
+	}
+	body := map[string]any{zoneKey: map[string]bool{dnssecMember: on}}
 
-	return callFor[*models.Zone](ctx, a.client, http.MethodPatch, []string{zonesKey, zoneID}, nil, nil, body, zoneKey, "id", "records")
+	zone, err := callFor[*models.Zone](ctx, a.client, http.MethodPatch, []string{zonesKey, zoneID}, nil, nil, body, zoneKey, "id", "records", dnssecMember)
+	// The API answers a change it does not read with a 200 too.
+	if err == nil && zone.DNSSEC != on {
+		err = fmt.Errorf("superspace: the API answered 200, and the zone %s is %s", zoneID, other)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("switching DNSSEC %s: %w", state, err)
+	}
+
+	return zone, nil
 }
 
 // Delete removes a zone and every record in it, without looking at the registry: the name stops

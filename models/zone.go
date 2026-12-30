@@ -5,13 +5,15 @@ import (
 	"time"
 )
 
-// Zone is a DNS zone. Reading one zone fills Nameservers and Records; the list leaves them empty.
+// Zone is a DNS zone. The list leaves Nameservers and Records empty; every other call fills them as
+// the API gives them.
 type Zone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// DNSSEC says whether the zone is signed.
 	DNSSEC bool `json:"dnssec"`
-	// DNSSECData is the key of a signed zone as raw JSON, null for a zone that is not signed; DNSSECKey reads it.
+	// DNSSECData is the key of a signed zone as the API sent it, and the JSON null, not nil, for a zone
+	// that is not signed: DNSSEC says whether it is, and DNSSECKey reads the key.
 	DNSSECData  json.RawMessage `json:"dnssec_data"`
 	Nameservers []string        `json:"nameservers"`
 	Account     Account         `json:"account"`
@@ -39,18 +41,19 @@ type DNSSECKey struct {
 	Flags      int
 }
 
-// DNSSECKey returns the key of a signed zone, and nil for a zone without one. It is nil too when
-// the API's key lacks a field or holds one in another form, so that half a key is never passed on:
-// a zone with DNSSEC true and no key is signed with a key that could not be read.
+// DNSSECKey returns the key of a signed zone, and nil for a zone without one. It is nil too when a
+// field of the API's key is missing, empty or in another form, so that half a key is never passed on:
+// for a zone with DNSSEC true that is a key that could not be read, and DNSSECData holds what was sent.
 func (z Zone) DNSSECKey() *DNSSECKey {
+	// The numbers have the sizes of a DS record's fields, so one that does not fit fails to decode.
 	var read struct {
 		DSRecord   *string `json:"DsRecord"`
-		KeyTag     *int    `json:"KeyTag"`
-		Algorithm  *int    `json:"Algorithm"`
+		KeyTag     *uint16 `json:"KeyTag"`
+		Algorithm  *uint8  `json:"Algorithm"`
 		DigestType *string `json:"DigestType"`
 		Digest     *string `json:"Digest"`
 		PublicKey  *string `json:"PublicKey"`
-		Flags      *int    `json:"Flags"`
+		Flags      *uint16 `json:"Flags"`
 	}
 	if err := json.Unmarshal(z.DNSSECData, &read); err != nil {
 		return nil
@@ -61,19 +64,17 @@ func (z Zone) DNSSECKey() *DNSSECKey {
 			return nil
 		}
 	}
-	for _, number := range []*int{read.KeyTag, read.Algorithm, read.Flags} {
-		if number == nil {
-			return nil
-		}
+	if read.KeyTag == nil || read.Algorithm == nil || read.Flags == nil {
+		return nil
 	}
 
 	return &DNSSECKey{
 		DSRecord:   *read.DSRecord,
-		KeyTag:     *read.KeyTag,
-		Algorithm:  *read.Algorithm,
+		KeyTag:     int(*read.KeyTag),
+		Algorithm:  int(*read.Algorithm),
 		DigestType: *read.DigestType,
 		Digest:     *read.Digest,
 		PublicKey:  *read.PublicKey,
-		Flags:      *read.Flags,
+		Flags:      int(*read.Flags),
 	}
 }
