@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +57,10 @@ var runLabel = sync.OnceValue(func() string { //nolint:gochecknoglobals // one l
 // realTarget looks the test zone up once for the whole run.
 var realTarget = sync.OnceValues(openRealTarget) //nolint:gochecknoglobals // shared by every scenario
 
+// testZone holds the ID of the zone the scenarios write records in at the real API, from the moment
+// that zone was read and its marker checked.
+var testZone atomic.Pointer[string] //nolint:gochecknoglobals // read by the guard for every request
+
 func TestMain(m *testing.M) {
 	if usesRealAPI() {
 		fmt.Printf("target: the real API, in the zone %q\n", os.Getenv("SUPERSPACE_TEST_ZONE"))
@@ -61,7 +68,86 @@ func TestMain(m *testing.M) {
 		fmt.Println("target: the fake")
 	}
 
+	// A sender without a transport of its own sends through Go's default one: the clients, and raw.
+	http.DefaultTransport = guard{
+		next: sending(),
+		zoneID: func() string {
+			if id := testZone.Load(); id != nil {
+				return *id
+			}
+
+			return ""
+		},
+	}
+
 	m.Run()
+}
+
+// sending returns a copy of Go's default transport that checks a silent HTTP/2 connection after 15
+// seconds. The client gives its own copy that check, and takes a transport it is handed as it is.
+func sending() http.RoundTripper {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+
+	transport = transport.Clone()
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second}
+
+	return transport
+}
+
+// refusedByTheGuard is in the error of every request the guard does not send.
+const refusedByTheGuard = "outside this machine the tests only read, and write records of the test zone"
+
+// guard keeps the scenarios from changing anything outside this machine but the records of the test
+// zone: the real API's key reaches every zone of its account. A transport of one's own goes round it.
+type guard struct {
+	next http.RoundTripper
+	// zoneID returns the ID of the test zone at the real API, and "" while there is none.
+	zoneID func() string
+}
+
+func (g guard) RoundTrip(request *http.Request) (*http.Response, error) {
+	reads := slices.Contains([]string{"", http.MethodGet, http.MethodHead}, request.Method)
+	if reads || onThisMachine(request.URL) || recordOf(request.URL, g.zoneID()) {
+		return g.next.RoundTrip(request)
+	}
+
+	if request.Body != nil {
+		_ = request.Body.Close()
+	}
+
+	// A dial error is how the client knows a request that never left.
+	return nil, &net.OpError{Op: "dial", Err: errors.New(refusedByTheGuard)}
+}
+
+// onThisMachine reports whether address points at this machine, where the fake listens.
+func onThisMachine(address *url.URL) bool {
+	ip := net.ParseIP(address.Hostname())
+
+	return address.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+// recordOf reports whether address is that of the records of the zone with zoneID at the real API, or
+// of one of them. It takes the path as the server reads it, so an escaped slash counts as a slash.
+func recordOf(address *url.URL, zoneID string) bool {
+	records := fmt.Sprintf("%s/dns_zones/%s/records", realEndpoint, zoneID)
+	sent := fmt.Sprintf("%s://%s%s", address.Scheme, address.Host, address.Path)
+	record, one := strings.CutPrefix(sent, records+"/")
+
+	return zoneID != "" && (sent == records || one && record != "" && record != "." && record != ".." && !strings.Contains(record, "/"))
+}
+
+// sender is the HTTP client of raw. It follows no redirect, and it has no transport of its own, so
+// its requests pass the guard.
+func sender() *http.Client {
+	return &http.Client{
+		Timeout: time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func usesRealAPI() bool {
@@ -154,7 +240,7 @@ func openRealTarget() (target, error) {
 		return target{}, errors.New("the real API needs SUPERSPACE_API_KEY and SUPERSPACE_TEST_ZONE")
 	}
 
-	apiClient, err := client.New(os.Getenv("SUPERSPACE_API_KEY"), withoutZoneWrites())
+	apiClient, err := client.New(os.Getenv("SUPERSPACE_API_KEY"))
 	if err != nil {
 		return target{}, err
 	}
@@ -165,6 +251,7 @@ func openRealTarget() (target, error) {
 	if err != nil {
 		return target{}, err
 	}
+	testZone.Store(&zone.ID)
 
 	return target{
 		endpoint: realEndpoint,
@@ -249,47 +336,10 @@ func newStage(t *testing.T) *stage {
 }
 
 func (s *stage) newClient(key string, opts ...client.Option) *client.Client {
-	options := append([]client.Option{client.WithEndpoint(s.target.endpoint)}, opts...)
-	// Last, so that no option of a scenario takes its place.
-	if s.target.fake == nil {
-		options = append(options, withoutZoneWrites())
-	}
-
-	apiClient, err := client.New(key, options...)
+	apiClient, err := client.New(key, append([]client.Option{client.WithEndpoint(s.target.endpoint)}, opts...)...)
 	s.require.NoError(err)
 
 	return apiClient
-}
-
-// writesZone reports whether a request makes, changes or deletes a zone: anything but a read of the
-// zones or of one zone. A request for the records of a zone is none of these.
-func writesZone(method, path string) bool {
-	path, _, _ = strings.Cut(path, "?")
-	segments := strings.Split(strings.Trim(path, "/"), "/")
-	// The zones are one segment from "dns_zones" on, one zone is two, and its records are more.
-	at := slices.Index(segments, "dns_zones")
-	reads := method == http.MethodGet || method == http.MethodHead
-
-	return at >= 0 && len(segments)-at <= 2 && !reads
-}
-
-// noZoneWrites refuses a request that would make, change or delete a zone. Every client of the
-// scenarios sends through it at the real API, whose key reaches every zone of its account.
-type noZoneWrites struct {
-	next http.RoundTripper
-}
-
-func (n noZoneWrites) RoundTrip(request *http.Request) (*http.Response, error) {
-	if writesZone(request.Method, request.URL.Path) {
-		return nil, fmt.Errorf("%s %s would change a zone at the real API, where the scenarios only read zones", request.Method, request.URL.Path)
-	}
-
-	return n.next.RoundTrip(request)
-}
-
-// withoutZoneWrites makes a client send through noZoneWrites.
-func withoutZoneWrites() client.Option {
-	return client.WithHTTPClient(&http.Client{Transport: noZoneWrites{next: http.DefaultTransport}})
 }
 
 // name returns a name in the zone that holds the run's label.
@@ -373,8 +423,6 @@ func (s *stage) tidy() {
 
 // raw sends body as it is, with the key, to a path under the endpoint. It ends the test on a 429.
 func (s *stage) raw(method, path, body string) (int, map[string]any) {
-	s.require.False(s.target.fake == nil && writesZone(method, path), "%s %s would change a zone at the real API", method, path)
-
 	request, err := http.NewRequestWithContext(s.t.Context(), method, s.target.endpoint+path, strings.NewReader(body))
 	s.require.NoError(err)
 	request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", s.target.key()))
@@ -382,13 +430,7 @@ func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	// Without it the API's 404 for an unknown path carries no JSON.
 	request.Header.Set("Accept", "application/json")
 
-	sender := &http.Client{
-		Timeout: time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	response, err := sender.Do(request)
+	response, err := sender().Do(request)
 	s.require.NoError(err)
 	defer func() { s.assert.NoError(response.Body.Close()) }()
 

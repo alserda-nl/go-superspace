@@ -23,7 +23,6 @@ type zoneWritesStage struct {
 	zoneID string
 	// answered is the zone as the last create or switch returned it.
 	answered *models.Zone
-	record   models.Record
 }
 
 func newZoneWritesStage(t *testing.T) (*zoneWritesStage, *zoneWritesStage, *zoneWritesStage) {
@@ -43,7 +42,7 @@ func (s *zoneWritesStage) a_zone(name string) *zoneWritesStage {
 }
 
 func (s *zoneWritesStage) a_record_in_it() *zoneWritesStage {
-	s.record = s.target.fake.SeedRecord(s.zoneID, models.Record{
+	s.target.fake.SeedRecord(s.zoneID, models.Record{
 		Type:  models.TypeA,
 		Name:  "www",
 		Value: "192.0.2.1",
@@ -118,9 +117,14 @@ func (s *zoneWritesStage) it_is_gone() *zoneWritesStage {
 	return s
 }
 
-func (s *zoneWritesStage) its_record_is_gone() *zoneWritesStage {
-	_, err := s.client.Records.Get(s.t.Context(), s.zoneID, s.record.ID)
-	s.assert.ErrorIs(err, client.ErrNotFound)
+func (s *zoneWritesStage) a_zone_made_again_under_its_name_holds_nothing() *zoneWritesStage {
+	again, err := s.client.Zones.Create(s.t.Context(), fakesuperspace.AccountID, s.answered.Name)
+	s.require.NoError(err)
+
+	zone, err := s.client.Zones.Get(s.t.Context(), again.ID)
+	s.require.NoError(err)
+	s.assert.NotEqual(s.zoneID, zone.ID)
+	s.assert.Empty(zone.Records)
 	return s
 }
 
@@ -149,6 +153,7 @@ func (s *zoneWritesStage) the_switch_was_sent_twice() *zoneWritesStage {
 func (s *zoneWritesStage) the_zone_holds_the_key_of_the_first_attempt() *zoneWritesStage {
 	zone, err := s.client.Zones.Get(s.t.Context(), s.zoneID)
 	s.require.NoError(err)
+	s.require.NotNil(zone.DNSSECKey(), "the zone read back has no key: %s", zone.DNSSECData)
 	s.assert.Equal(s.answered.DNSSECKey(), zone.DNSSECKey())
 	s.assert.Equal(firstKeyTag, zone.DNSSECKey().KeyTag)
 	return s

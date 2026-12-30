@@ -40,7 +40,7 @@ func TestZoneWrites_ASecondZoneOfOneNameIsRefused(t *testing.T) {
 }
 
 func TestZoneWrites_ADeleteTakesTheRecordsAlong(t *testing.T) {
-	// Nothing asks whether the zone still holds records.
+	// Nothing asks whether the zone still holds records, and a new zone of that name does not get them back.
 	given, when, then := newZoneWritesStage(t)
 
 	given.a_zone("example.org").
@@ -49,7 +49,7 @@ func TestZoneWrites_ADeleteTakesTheRecordsAlong(t *testing.T) {
 	when.it_is_deleted()
 
 	then.it_is_gone().
-		and().its_record_is_gone()
+		and().a_zone_made_again_under_its_name_holds_nothing()
 }
 
 func TestZoneWrites_ASwitchWhoseAnswerIsLostEndsWithOneKey(t *testing.T) {

@@ -1,8 +1,8 @@
 package e2e
 
 import (
-	"slices"
-	"strings"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/alserda-nl/go-superspace/client"
@@ -10,15 +10,18 @@ import (
 	"github.com/alserda-nl/go-superspace/models"
 )
 
-// targetStage checks a second zone of the fake as a target.
+// targetStage checks a second zone of the fake as a target, and the guard that keeps the scenarios
+// to the test zone.
 type targetStage struct {
 	*stage
 
 	zone models.Zone
-	// guarded is a client as the scenarios get it at the real API.
-	guarded *client.Client
-	// refusals are the errors of its zone writes.
-	refusals []error
+	// guard is a guard of its own, whose test zone the scenario names.
+	guard guard
+	// passed holds the requests that guard sent on.
+	passed []string
+	// clientErr is the error of a client's call, next to err.
+	clientErr error
 }
 
 func newTargetStage(t *testing.T) (*targetStage, *targetStage, *targetStage) {
@@ -78,37 +81,76 @@ func (s *targetStage) nothing_was_written() *targetStage {
 	return s
 }
 
-func (s *targetStage) a_client_as_the_scenarios_get_it_at_the_real_api() *targetStage {
-	s.guarded = s.newClient(s.target.key(), withoutZoneWrites())
+func (s *targetStage) the_test_zone_at_the_real_api(zoneID string) *targetStage {
+	s.guard = guard{
+		zoneID: func() string { return zoneID },
+		next: transportFunc(func(request *http.Request) (*http.Response, error) {
+			s.passed = append(s.passed, fmt.Sprintf("%s %s", request.Method, request.URL))
+
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+		}),
+	}
 	return s
 }
 
-func (s *targetStage) it_creates_signs_and_deletes_a_zone() *targetStage {
-	_, createErr := s.guarded.Zones.Create(s.t.Context(), fakesuperspace.AccountID, "example.org")
-	_, signErr := s.guarded.Zones.SetDNSSEC(s.t.Context(), s.target.zone.ID, true)
-	deleteErr := s.guarded.Zones.Delete(s.t.Context(), s.target.zone.ID)
+func (s *targetStage) the_guard_gets(method, address string) *targetStage {
+	request, err := http.NewRequestWithContext(s.t.Context(), method, address, http.NoBody)
+	s.require.NoError(err)
 
-	s.refusals = []error{createErr, signErr, deleteErr}
-	return s
-}
-
-func (s *targetStage) each_is_refused_before_a_request() *targetStage {
-	for _, err := range s.refusals {
-		s.assert.ErrorContains(err, "would change a zone at the real API")
+	response, err := (&http.Client{Transport: s.guard}).Do(request)
+	if err == nil {
+		s.require.NoError(response.Body.Close())
 	}
 
-	s.nothingWasWritten()
+	s.err = err
 	return s
 }
 
-func (s *targetStage) only_a_request_that_changes_a_zone_is_refused() *targetStage {
-	changes := []string{"POST /api/dns_zones", "PATCH /api/dns_zones/z", "DELETE /api/dns_zones/z", "PUT /api/dns_zones/z", "POST /dns_zones", "DELETE /dns_zones/z?force=1"}
-	others := []string{"GET /api/dns_zones", "GET /api/dns_zones/z", "POST /api/dns_zones/z/records", "PATCH /api/dns_zones/z/records/r", "DELETE /api/dns_zones/z/records/r", "DELETE /api/nope"}
+func (s *targetStage) it_was_sent() *targetStage {
+	s.require.NoError(s.err)
+	s.assert.Len(s.passed, 1)
+	return s
+}
 
-	for _, request := range slices.Concat(changes, others) {
-		method, path, _ := strings.Cut(request, " ")
-		s.assert.Equal(slices.Contains(changes, request), writesZone(method, path), request)
+func (s *targetStage) it_was_refused() *targetStage {
+	s.assert.ErrorContains(s.err, refusedByTheGuard)
+	s.assert.Empty(s.passed)
+	return s
+}
+
+// The name ends in .invalid, which no resolver knows: without the guard the two requests end in
+// another error, and still reach nothing.
+func (s *targetStage) a_client_and_raws_sender_delete_a_zone_outside_this_machine() *targetStage {
+	const elsewhere = "https://example.invalid/api"
+
+	s.clientErr = s.newClient(fakesuperspace.APIKey, client.WithEndpoint(elsewhere)).Zones.Delete(s.t.Context(), "z")
+
+	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodDelete, elsewhere+"/dns_zones/z", http.NoBody)
+	s.require.NoError(err)
+
+	response, err := sender().Do(request)
+	if err == nil {
+		s.require.NoError(response.Body.Close())
 	}
 
+	s.err = err
 	return s
+}
+
+func (s *targetStage) the_guard_refused_both() *targetStage {
+	s.assert.ErrorContains(s.clientErr, refusedByTheGuard)
+	s.assert.ErrorContains(s.err, refusedByTheGuard)
+	return s
+}
+
+func (s *targetStage) the_client_says_that_nothing_was_sent() *targetStage {
+	s.assert.NotContains(s.clientErr.Error(), "the API may have")
+	return s
+}
+
+// transportFunc is a transport made of one function.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
 }

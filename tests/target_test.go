@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/alserda-nl/go-superspace/models"
@@ -105,14 +106,156 @@ func TestTarget_ARecordFromBeforeIsNeverChanged(t *testing.T) {
 		and().nothing_was_written()
 }
 
-func TestTarget_AZoneWriteIsRefusedAtTheRealAPI(t *testing.T) {
-	// The real API's key reaches every zone of its account, so there the scenarios' clients only read zones.
+func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T) {
+	const (
+		zones   = realEndpoint + "/dns_zones"
+		records = zones + "/test-zone/records"
+	)
+
+	cases := []struct {
+		name    string
+		method  string
+		address string
+		sent    bool
+	}{
+		{
+			name:    "a read of every zone",
+			method:  http.MethodGet,
+			address: zones,
+			sent:    true,
+		},
+		{
+			name:    "a read of another zone",
+			method:  http.MethodGet,
+			address: zones + "/other",
+			sent:    true,
+		},
+		{
+			name:    "a record made in the test zone",
+			method:  http.MethodPost,
+			address: records,
+			sent:    true,
+		},
+		{
+			name:    "a record changed in the test zone",
+			method:  http.MethodPatch,
+			address: records + "/r",
+			sent:    true,
+		},
+		{
+			name:    "a record deleted in the test zone",
+			method:  http.MethodDelete,
+			address: records + "/r",
+			sent:    true,
+		},
+		{
+			name:    "any request on this machine, where the fake is",
+			method:  http.MethodDelete,
+			address: "http://127.0.0.1:1/api/dns_zones/other",
+			sent:    true,
+		},
+		{
+			name:    "a zone made",
+			method:  http.MethodPost,
+			address: zones,
+		},
+		{
+			name:    "the test zone signed",
+			method:  http.MethodPatch,
+			address: zones + "/test-zone",
+		},
+		{
+			name:    "the test zone deleted",
+			method:  http.MethodDelete,
+			address: zones + "/test-zone",
+		},
+		{
+			name:    "a record made in another zone",
+			method:  http.MethodPost,
+			address: zones + "/other/records",
+		},
+		{
+			name:    "a record deleted in another zone",
+			method:  http.MethodDelete,
+			address: zones + "/other/records/r",
+		},
+		{
+			name:    "a path that climbs out of the records",
+			method:  http.MethodDelete,
+			address: records + "/..",
+		},
+		{
+			name:    "a path that climbs out behind an escaped slash",
+			method:  http.MethodDelete,
+			address: records + "/r%2F..%2F..",
+		},
+		{
+			name:    "a doubled slash",
+			method:  http.MethodDelete,
+			address: records + "//r",
+		},
+		{
+			name:    "the test zone, with a record's path as a fragment",
+			method:  http.MethodDelete,
+			address: zones + "/test-zone#/records/r",
+		},
+		{
+			name:    "the test zone, with a letter of the path escaped",
+			method:  http.MethodDelete,
+			address: realEndpoint + "/dns%5Fzones/test-zone",
+		},
+		{
+			name:    "a path the API does not have",
+			method:  http.MethodDelete,
+			address: realEndpoint + "/nope",
+		},
+		{
+			name:    "the path of the records on another host",
+			method:  http.MethodPost,
+			address: "https://example.org/api/dns_zones/test-zone/records",
+		},
+		{
+			name:    "the path of the records without TLS",
+			method:  http.MethodPost,
+			address: "http://control.superspace.nl/api/dns_zones/test-zone/records",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// The real API's key reaches every zone of its account, and a deleted zone takes its records along.
+			given, when, then := newTargetStage(t)
+
+			given.the_test_zone_at_the_real_api("test-zone")
+
+			when.the_guard_gets(testCase.method, testCase.address)
+
+			if testCase.sent {
+				then.it_was_sent()
+			} else {
+				then.it_was_refused()
+			}
+		})
+	}
+}
+
+func TestTarget_NothingIsWrittenBeforeTheTestZoneIsRead(t *testing.T) {
+	// Until the zone was read and its marker checked, a write has no zone to go to.
 	given, when, then := newTargetStage(t)
 
-	given.a_client_as_the_scenarios_get_it_at_the_real_api()
+	given.the_test_zone_at_the_real_api("")
 
-	when.it_creates_signs_and_deletes_a_zone()
+	when.the_guard_gets(http.MethodPost, realEndpoint+"/dns_zones//records")
 
-	then.each_is_refused_before_a_request().
-		and().only_a_request_that_changes_a_zone_is_refused()
+	then.it_was_refused()
+}
+
+func TestTarget_EverySenderOfTheScenariosPassesTheGuard(t *testing.T) {
+	// The clients and raw have no transport of their own, so the guard sees what they send.
+	_, when, then := newTargetStage(t)
+
+	when.a_client_and_raws_sender_delete_a_zone_outside_this_machine()
+
+	then.the_guard_refused_both().
+		and().the_client_says_that_nothing_was_sent()
 }
