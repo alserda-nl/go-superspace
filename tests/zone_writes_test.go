@@ -6,21 +6,24 @@ import (
 )
 
 func TestZoneWrites_AZoneIsMadeSignedUnsignedAndDeleted(t *testing.T) {
-	// The name comes back in lower case, and the zone has a key only while it is signed.
+	// The name comes back in lower case.
 	_, when, then := newZoneWritesStage(t)
 
 	when.a_zone_is_created("EXAMPLE.ORG")
 
 	then.it_is_new_and_called("example.org")
 
+	// Signing gives the zone a key.
 	when.it_is_signed()
 
 	then.it_has_a_key()
 
+	// Unsigning takes the key away.
 	when.it_is_unsigned()
 
 	then.it_has_no_key()
 
+	// A delete leaves nothing to read.
 	when.it_is_deleted()
 
 	then.it_is_gone()

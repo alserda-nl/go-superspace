@@ -1,7 +1,8 @@
 package e2e
 
 import (
-	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/alserda-nl/go-superspace/client"
@@ -101,27 +102,12 @@ func (s *targetStage) each_is_refused_before_a_request() *targetStage {
 }
 
 func (s *targetStage) only_a_request_that_changes_a_zone_is_refused() *targetStage {
-	requests := []struct {
-		method   string
-		path     string
-		expected bool
-	}{
-		{method: http.MethodPost, path: "/api/dns_zones", expected: true},
-		{method: http.MethodPatch, path: "/api/dns_zones/z", expected: true},
-		{method: http.MethodDelete, path: "/api/dns_zones/z", expected: true},
-		{method: http.MethodPut, path: "/api/dns_zones/z", expected: true},
-		{method: http.MethodPost, path: "/dns_zones", expected: true},
-		{method: http.MethodDelete, path: "/dns_zones/z?force=1", expected: true},
-		{method: http.MethodGet, path: "/api/dns_zones"},
-		{method: http.MethodGet, path: "/api/dns_zones/z"},
-		{method: http.MethodPost, path: "/api/dns_zones/z/records"},
-		{method: http.MethodPatch, path: "/api/dns_zones/z/records/r"},
-		{method: http.MethodDelete, path: "/api/dns_zones/z/records/r"},
-		{method: http.MethodDelete, path: "/api/nope"},
-	}
+	changes := []string{"POST /api/dns_zones", "PATCH /api/dns_zones/z", "DELETE /api/dns_zones/z", "PUT /api/dns_zones/z", "POST /dns_zones", "DELETE /dns_zones/z?force=1"}
+	others := []string{"GET /api/dns_zones", "GET /api/dns_zones/z", "POST /api/dns_zones/z/records", "PATCH /api/dns_zones/z/records/r", "DELETE /api/dns_zones/z/records/r", "DELETE /api/nope"}
 
-	for _, request := range requests {
-		s.assert.Equal(request.expected, writesZone(request.method, request.path), "%s %s", request.method, request.path)
+	for _, request := range slices.Concat(changes, others) {
+		method, path, _ := strings.Cut(request, " ")
+		s.assert.Equal(slices.Contains(changes, request), writesZone(method, path), request)
 	}
 
 	return s

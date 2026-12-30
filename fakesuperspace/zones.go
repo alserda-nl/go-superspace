@@ -186,6 +186,7 @@ func (s *Server) sign(z *zone, on bool) {
 	s.keys++
 	tag := 10000 + s.keys
 	digest := fmt.Sprintf("%064X", tag)
+
 	// A map of these values always encodes.
 	z.DNSSECData, _ = json.Marshal(map[string]any{
 		"Enabled":      true,

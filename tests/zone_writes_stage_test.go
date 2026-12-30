@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -48,6 +49,7 @@ func (s *zoneWritesStage) a_record_in_it() *zoneWritesStage {
 		Value: "192.0.2.1",
 		TTL:   300,
 	})
+
 	return s
 }
 
@@ -97,7 +99,7 @@ func (s *zoneWritesStage) it_has_a_key() *zoneWritesStage {
 
 	key := s.answered.DNSSECKey()
 	s.require.NotNil(key)
-	s.assert.True(strings.HasPrefix(key.DSRecord, s.answered.Name+". 3600 IN DS "), key.DSRecord)
+	s.assert.True(strings.HasPrefix(key.DSRecord, fmt.Sprintf("%s. 3600 IN DS ", s.answered.Name)), key.DSRecord)
 	return s
 }
 

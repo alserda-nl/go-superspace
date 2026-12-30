@@ -201,7 +201,7 @@ func zoneCall(t *testing.T, fake *fakesuperspace.Server, method, path, account, 
 
 	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
-	request.Header.Set("Authorization", "Bearer "+fakesuperspace.APIKey)
+	request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", fakesuperspace.APIKey))
 	if account != "" {
 		request.Header.Set("X-Auth-Account", account)
 	}
@@ -236,7 +236,7 @@ func switchDNSSEC(t *testing.T, fake *fakesuperspace.Server, zoneID, body string
 	return zoneOf(t, answer)
 }
 
-// zoneOf returns the zone in an answer.
+// zoneOf requires a zone in answer and returns it.
 func zoneOf(t *testing.T, answer string) map[string]any {
 	t.Helper()
 
@@ -246,7 +246,7 @@ func zoneOf(t *testing.T, answer string) map[string]any {
 	return zone
 }
 
-// zoneNames returns the names of the zones in the list.
+// zoneNames returns the name of every zone, in the list's order.
 func zoneNames(t *testing.T, fake *fakesuperspace.Server) []string {
 	t.Helper()
 
@@ -585,6 +585,7 @@ func TestFake_ASwitchReadsItsBody(t *testing.T) {
 			if tt.expectedBody != "" {
 				assert.JSONEq(t, tt.expectedBody, answer)
 			}
+
 			after := read(t, fake, zonePath(zoneID))["dns_zone"].(map[string]any)
 			assert.Equal(t, "example.org", after["name"])
 			assert.Equal(t, tt.expectedSigned, after["dnssec"])
