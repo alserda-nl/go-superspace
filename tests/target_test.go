@@ -150,6 +150,21 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 			sent:    true,
 		},
 		{
+			name:    "a read on another host, which would get the key",
+			method:  http.MethodGet,
+			address: "https://example.org/api/dns_zones",
+		},
+		{
+			name:    "a read of the real API without TLS",
+			method:  http.MethodGet,
+			address: "http://control.superspace.nl/api/dns_zones",
+		},
+		{
+			name:    "this machine by a name, which can point anywhere",
+			method:  http.MethodDelete,
+			address: "http://localhost:1/api/dns_zones/other",
+		},
+		{
 			name:    "a zone made",
 			method:  http.MethodPost,
 			address: "https://control.superspace.nl/api/dns_zones",
@@ -183,6 +198,16 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 			name:    "a path that climbs out behind an escaped slash",
 			method:  http.MethodDelete,
 			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r%2F..%2F..",
+		},
+		{
+			name:    "a record's ID with a backslash and dots",
+			method:  http.MethodDelete,
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/..%5C..",
+		},
+		{
+			name:    "the records with a slash at their end",
+			method:  http.MethodPost,
+			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/",
 		},
 		{
 			name:    "a doubled slash",
@@ -232,6 +257,17 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 			}
 		})
 	}
+}
+
+func TestTarget_AnAddressThatHidesWhatIsSentIsRefused(t *testing.T) {
+	// Go sends a URL's Opaque in the place of its path, so such an address reads as one request and is another.
+	given, when, then := newTargetStage(t)
+
+	given.the_test_zone_at_the_real_api("test-zone")
+
+	when.the_guard_gets_a_record_of_the_test_zone_that_is_sent_as("/api/dns_zones/other")
+
+	then.it_was_refused()
 }
 
 func TestTarget_NothingIsWrittenBeforeTheTestZoneIsRead(t *testing.T) {

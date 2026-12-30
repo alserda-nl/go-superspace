@@ -99,6 +99,18 @@ func (s *targetStage) the_guard_gets(method, address string) *targetStage {
 	request, err := http.NewRequestWithContext(s.t.Context(), method, address, http.NoBody)
 	s.require.NoError(err)
 
+	return s.the_guard_is_sent(request)
+}
+
+func (s *targetStage) the_guard_gets_a_record_of_the_test_zone_that_is_sent_as(opaque string) *targetStage {
+	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodDelete, "https://control.superspace.nl/api/dns_zones/test-zone/records/r", http.NoBody)
+	s.require.NoError(err)
+	request.URL.Opaque = opaque
+
+	return s.the_guard_is_sent(request)
+}
+
+func (s *targetStage) the_guard_is_sent(request *http.Request) *targetStage {
 	response, err := (&http.Client{Transport: s.guard}).Do(request)
 	if err == nil {
 		s.require.NoError(response.Body.Close())

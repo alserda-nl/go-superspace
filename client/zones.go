@@ -116,7 +116,7 @@ func (a *ZonesArea) Get(ctx context.Context, zoneID string) (*models.Zone, error
 // unsigned. accountID is the Account.ID of a zone the account holds; the API makes a zone for a
 // registrable name only, such as example.com. ErrMaybeStored means the API may have made the zone.
 func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models.Zone, error) {
-	if accountID == "" || strings.ContainsFunc(accountID, unsendable) {
+	if accountID == "" || strings.ContainsFunc(accountID, spaceOrControl) {
 		return nil, fmt.Errorf("%w: the account ID is empty, or holds white space or a control character, such as a line break at its end", ErrInvalidArgument)
 	}
 
@@ -136,8 +136,8 @@ func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models
 }
 
 // SetDNSSEC switches the signing of a zone and returns it as the API answers, with its key when it is
-// signed. It does not look at the registry: a signed zone validates only once the registry holds its
-// DS record, and unsigning one whose DS record is there makes the name fail for validating resolvers.
+// signed; it fails when that answer does not show the zone as asked. It does not look at the registry:
+// unsigning a zone whose DS record the registry holds makes the name fail for validating resolvers.
 func (a *ZonesArea) SetDNSSEC(ctx context.Context, zoneID string, on bool) (*models.Zone, error) {
 	state, other := "on", "not signed"
 	if !on {
@@ -146,9 +146,9 @@ func (a *ZonesArea) SetDNSSEC(ctx context.Context, zoneID string, on bool) (*mod
 	body := map[string]any{zoneKey: map[string]bool{dnssecMember: on}}
 
 	zone, err := callFor[*models.Zone](ctx, a.client, http.MethodPatch, []string{zonesKey, zoneID}, nil, nil, body, zoneKey, "id", "records", dnssecMember)
-	// The API answers a change it does not read with a 200 too.
+	// The API answers a change it does not read with a success too.
 	if err == nil && zone.DNSSEC != on {
-		err = fmt.Errorf("superspace: the API answered 200, and the zone %s is %s", zoneID, other)
+		err = fmt.Errorf("superspace: the API's answer shows the zone %s as %s", zoneID, other)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("switching DNSSEC %s: %w", state, err)

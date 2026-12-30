@@ -527,9 +527,7 @@ func TestFake_CreatesAZone(t *testing.T) {
 
 func TestFake_SigningGivesAZoneAKey(t *testing.T) {
 	fake := fakesuperspace.New(t)
-	made := createZone(t, fake, "example.org")
-	zoneID := idOf(t, made)
-	create(t, fake, zoneID, map[string]any{"name": "www", "value": "192.0.2.1"})
+	zoneID := idOf(t, createZone(t, fake, "example.org"))
 
 	signed := switchDNSSEC(t, fake, zoneID, switchOn)
 
@@ -547,25 +545,42 @@ func TestFake_SigningGivesAZoneAKey(t *testing.T) {
 	assert.Regexp(t, `^[0-9A-F]{64}$`, key["Digest"])
 	assert.Regexp(t, `^[A-Za-z0-9+/]{86}==$`, key["PublicKey"])
 	assert.Equal(t, fmt.Sprintf("example.org. 3600 IN DS %v 13 2 %v", key["KeyTag"], key["Digest"]), key["DsRecord"])
-
-	assert.Len(t, signed["records"], 1)
-	assert.NotEqual(t, made["updated_at"], signed["updated_at"])
-	assert.Equal(t, signed, readZone(t, fake, zoneID))
 }
 
 func TestFake_UnsigningTakesTheKeyAway(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zoneID := idOf(t, createZone(t, fake, "example.org"))
-	create(t, fake, zoneID, map[string]any{"name": "www", "value": "192.0.2.1"})
-	signed := switchDNSSEC(t, fake, zoneID, switchOn)
+	switchDNSSEC(t, fake, zoneID, switchOn)
 
 	unsigned := switchDNSSEC(t, fake, zoneID, switchOff)
 
 	assert.Equal(t, false, unsigned["dnssec"])
 	assert.Nil(t, unsigned["dnssec_data"])
-	assert.Len(t, unsigned["records"], 1)
+}
+
+func TestFake_ASwitchKeepsTheRecords(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	zoneID := idOf(t, createZone(t, fake, "example.org"))
+	create(t, fake, zoneID, map[string]any{"name": "www", "value": "192.0.2.1"})
+	records := readZone(t, fake, zoneID)["records"]
+
+	signed := switchDNSSEC(t, fake, zoneID, switchOn)
+	unsigned := switchDNSSEC(t, fake, zoneID, switchOff)
+
+	assert.Len(t, records, 1)
+	assert.Equal(t, records, signed["records"])
+	assert.Equal(t, records, unsigned["records"])
+}
+
+func TestFake_ASwitchMovesUpdatedAt(t *testing.T) {
+	fake := fakesuperspace.New(t)
+	made := createZone(t, fake, "example.org")
+
+	signed := switchDNSSEC(t, fake, idOf(t, made), switchOn)
+	unsigned := switchDNSSEC(t, fake, idOf(t, made), switchOff)
+
+	assert.NotEqual(t, made["updated_at"], signed["updated_at"])
 	assert.NotEqual(t, signed["updated_at"], unsigned["updated_at"])
-	assert.Equal(t, unsigned, readZone(t, fake, zoneID))
 }
 
 func TestFake_TheListShowsWhetherAZoneIsSigned(t *testing.T) {

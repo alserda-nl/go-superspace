@@ -74,13 +74,11 @@ func TestZone_DecodesAListEntryAndARead(t *testing.T) {
 	}
 }
 
-// wholeKey is a zone's key as the API gives it, with the two members a DS record does not need.
+// wholeKey is a zone's key as the API gives it, with the two members DNSSECKey leaves out.
 const wholeKey = `{"Enabled":true,"DsRecord":"example.com. 3600 IN DS 12345 13 2 0123ABCD","Digest":"0123ABCD",
 	"DigestType":"SHA256 (2)","Algorithm":13,"PublicKey":"AAAA","KeyTag":12345,"Flags":257,"DsConfigured":false}`
 
 func TestZone_DNSSECKeyIsNilUnlessTheKeyIsWhole(t *testing.T) {
-	const whole = wholeKey
-
 	tests := []struct {
 		name     string
 		data     string
@@ -88,7 +86,7 @@ func TestZone_DNSSECKeyIsNilUnlessTheKeyIsWhole(t *testing.T) {
 	}{
 		{
 			name: "a whole key",
-			data: whole,
+			data: wholeKey,
 			expected: &models.DNSSECKey{
 				DSRecord:   "example.com. 3600 IN DS 12345 13 2 0123ABCD",
 				KeyTag:     12345,
@@ -105,39 +103,39 @@ func TestZone_DNSSECKeyIsNilUnlessTheKeyIsWhole(t *testing.T) {
 		},
 		{
 			name: "a key without its key tag",
-			data: strings.Replace(whole, `"KeyTag":12345,`, ``, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345,`, ``, 1),
 		},
 		{
 			name: "a key tag of null",
-			data: strings.Replace(whole, `"KeyTag":12345`, `"KeyTag":null`, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":null`, 1),
 		},
 		{
 			name: "a key tag that is a text",
-			data: strings.Replace(whole, `"KeyTag":12345`, `"KeyTag":"12345"`, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":"12345"`, 1),
 		},
 		{
 			name: "a key tag with a fraction",
-			data: strings.Replace(whole, `"KeyTag":12345`, `"KeyTag":12345.5`, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":12345.5`, 1),
 		},
 		{
 			name: "a key tag below 0",
-			data: strings.Replace(whole, `"KeyTag":12345`, `"KeyTag":-1`, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":-1`, 1),
 		},
 		{
 			name: "a key tag over 16 bits",
-			data: strings.Replace(whole, `"KeyTag":12345`, `"KeyTag":65536`, 1),
+			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":65536`, 1),
 		},
 		{
 			name: "an algorithm over 8 bits",
-			data: strings.Replace(whole, `"Algorithm":13`, `"Algorithm":256`, 1),
+			data: strings.Replace(wholeKey, `"Algorithm":13`, `"Algorithm":256`, 1),
 		},
 		{
 			name: "flags over 16 bits",
-			data: strings.Replace(whole, `"Flags":257`, `"Flags":65536`, 1),
+			data: strings.Replace(wholeKey, `"Flags":257`, `"Flags":65536`, 1),
 		},
 		{
 			name: "a digest that is a number",
-			data: strings.Replace(whole, `"Digest":"0123ABCD"`, `"Digest":123`, 1),
+			data: strings.Replace(wholeKey, `"Digest":"0123ABCD"`, `"Digest":123`, 1),
 		},
 		{
 			name: "a text in place of the key",

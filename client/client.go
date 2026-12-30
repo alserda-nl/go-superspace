@@ -162,15 +162,16 @@ func checkKey(key string) error {
 	switch {
 	case key == "":
 		return fmt.Errorf("%w: the API key is empty", ErrInvalidConfig)
-	case strings.ContainsFunc(key, unsendable):
+	case strings.ContainsFunc(key, spaceOrControl):
 		return fmt.Errorf("%w: the API key holds white space or a control character, such as a line break at its end", ErrInvalidConfig)
 	}
 
 	return nil
 }
 
-// unsendable reports whether a header cannot carry r as it is: white space or a control character.
-func unsendable(r rune) bool {
+// spaceOrControl reports whether r is white space or a control character; the client refuses both
+// anywhere in a key and in an account ID.
+func spaceOrControl(r rune) bool {
 	return unicode.IsSpace(r) || unicode.IsControl(r)
 }
 

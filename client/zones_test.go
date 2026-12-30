@@ -235,7 +235,6 @@ func TestZoneByName_PicksTheOneZoneWithThatName(t *testing.T) {
 	assert.EqualError(t, twiceErr, `superspace: more than one zone with that name: "twice.example.com", with the IDs first and second`)
 }
 
-// zoneAnswer is a zone as a read, a create and a switch answer it.
 // A zone as the API answers a create, a switch and a read with it: not signed, and signed.
 const (
 	zoneAnswer   = `{"dns_zone":{"id":"z","name":"example.org","dnssec":false,"dnssec_data":null,"nameservers":["ns1.example.net"],"records":[]}}`
@@ -494,13 +493,13 @@ func TestZonesSetDNSSEC_FailsWhenTheAnswerDoesNotShowTheSwitch(t *testing.T) {
 			name:     "on, answered with a zone that is not signed",
 			on:       true,
 			answer:   zoneAnswer,
-			expected: "switching DNSSEC on: superspace: the API answered 200, and the zone z is not signed",
+			expected: "switching DNSSEC on: superspace: the API's answer shows the zone z as not signed",
 		},
 		{
 			name:     "off, answered with a zone that is signed",
 			on:       false,
 			answer:   signedAnswer,
-			expected: "switching DNSSEC off: superspace: the API answered 200, and the zone z is signed",
+			expected: "switching DNSSEC off: superspace: the API's answer shows the zone z as signed",
 		},
 	}
 

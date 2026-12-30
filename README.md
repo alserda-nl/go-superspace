@@ -89,7 +89,12 @@ log.Printf("%s is served by %v", zone.Name, zone.Nameservers)
 ```
 
 ```go
-signed, err := apiClient.Zones.SetDNSSEC(ctx, existing.ID, true)
+zone, err := apiClient.Zones.ByName(ctx, "example.com")
+if err != nil {
+	log.Fatal(err)
+}
+
+signed, err := apiClient.Zones.SetDNSSEC(ctx, zone.ID, true)
 if err != nil {
 	log.Fatal(err)
 }
@@ -157,7 +162,7 @@ client.New(key,
 
 ## Errors
 
-Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a record's ID or a zone's records, is an error too. A record in an answer that lacks its ID, its type, its name, its value, its TTL or its `site` is an error as well: the API has no version, so a renamed field has to fail and not read as something else.
+Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a record's ID or a zone's records, is an error too. So is a switch of DNSSEC whose answer does not show the zone as asked. A record in an answer that lacks its ID, its type, its name, its value, its TTL or its `site` is an error as well: the API has no version, so a renamed field has to fail and not read as something else.
 
 A redirect is followed only to the endpoint's scheme and host, and only when it keeps the method: after a 301, 302 or 303 Go would send a POST, PATCH or DELETE on as a GET, and the key goes to no other host. A redirect the client does not follow is a `*client.APIError` too, with the redirect's status and the reason.
 
@@ -199,7 +204,7 @@ The fake keeps zones and records in memory and stops when the test ends. `SeedRe
 
 `fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. Where the API knows which extensions exist, the fake creates a zone for a name of two labels, whatever its extension, except `.example`, `.invalid`, `.localhost` and `.test`. `SeedZone` checks no name, so it makes a zone for any other name, such as `example.co.uk`.
 
-Sign a zone with `Zones.SetDNSSEC`: it gets a made-up key, and a new one each time it goes from unsigned to signed. A zone that holds a record with a `Site`, or one locked with `LockForRedirect`, refuses its delete, and a new zone has its name servers at once.
+Sign a zone with `Zones.SetDNSSEC`: it gets a made-up key, and a new one each time it goes from unsigned to signed. A zone that holds a record with a `Site`, or one locked with `LockForRedirect`, refuses its delete, and a new zone has its name servers at once. Whether the API signs a zone straight after its create, and what it answers to a delete of a signed zone, is not known: the fake does both, so a test that passes against it says nothing about the API there.
 
 ## Testing against a test zone
 
@@ -217,7 +222,7 @@ By the API's documentation a key reaches every zone its user reaches, so the mar
 - Every record the tests make has the run's label in its name or its value, such as `t-0a1b2c`, new for every run.
 - They never change or delete a record that was in the zone before they started, and check at the end of each test that the zone holds what it held before.
 - They refuse to start in a zone that holds records with such a label. After a run that was cut off, delete those records first.
-- Outside the machine they run on, the tests only read, and write records of the test zone: everything `tests/` sends passes a transport that refuses any other request, so no test makes, signs or deletes a zone there. The scenarios for those three calls run against the fake only.
+- Outside the machine they run on, the tests only read the real API, and write records of the test zone: everything `tests/` sends passes a transport that refuses any other request, so no test makes, signs or deletes a zone there. The scenarios for those three calls run against the fake only.
 - A run can use up the API's request limit, so leave time between two runs.
 
 ## Development

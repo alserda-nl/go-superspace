@@ -45,7 +45,7 @@ type DNSSECKey struct {
 // field of the API's key is missing, empty or in another form, so that half a key is never passed on:
 // for a zone with DNSSEC true that is a key that could not be read, and DNSSECData holds what was sent.
 func (z Zone) DNSSECKey() *DNSSECKey {
-	// The numbers have the sizes of a DS record's fields, so one that does not fit fails to decode.
+	// The numbers have the sizes of their fields in DNS, so one that does not fit fails to decode.
 	var read struct {
 		DSRecord   *string `json:"DsRecord"`
 		KeyTag     *uint16 `json:"KeyTag"`

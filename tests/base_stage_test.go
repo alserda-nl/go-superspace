@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -98,10 +97,11 @@ func sending() http.RoundTripper {
 }
 
 // refusedByTheGuard is in the error of every request the guard does not send.
-const refusedByTheGuard = "outside this machine the tests only read, and write records of the test zone"
+const refusedByTheGuard = "outside this machine the tests only read the real API, and write records of its test zone"
 
 // guard keeps the scenarios from changing anything outside this machine but the records of the test
-// zone: the real API's key reaches every zone of its account. A transport of one's own goes round it.
+// zone, and from sending the key anywhere but to the real API: that key reaches every zone of its
+// account. A transport of one's own goes round it.
 type guard struct {
 	next http.RoundTripper
 	// zoneID returns the ID of the test zone at the real API, and "" while there is none.
@@ -109,8 +109,7 @@ type guard struct {
 }
 
 func (g guard) RoundTrip(request *http.Request) (*http.Response, error) {
-	reads := slices.Contains([]string{"", http.MethodGet, http.MethodHead}, request.Method)
-	if reads || onThisMachine(request.URL) || recordOf(request.URL, g.zoneID()) {
+	if allowed(request, g.zoneID()) {
 		return g.next.RoundTrip(request)
 	}
 
@@ -122,21 +121,30 @@ func (g guard) RoundTrip(request *http.Request) (*http.Response, error) {
 	return nil, &net.OpError{Op: "dial", Err: errors.New(refusedByTheGuard)}
 }
 
-// onThisMachine reports whether address points at this machine, where the fake listens.
-func onThisMachine(address *url.URL) bool {
-	ip := net.ParseIP(address.Hostname())
+// allowed reports whether the scenarios may send request: any to an address of this machine, where the
+// fake listens, and to the real API a read, or a write of the records of the zone with zoneID or of
+// one of them. A name such as localhost is no address: it can point anywhere.
+func allowed(request *http.Request, zoneID string) bool {
+	address := request.URL
+	if ip := net.ParseIP(address.Hostname()); ip != nil && ip.IsLoopback() {
+		return true
+	}
 
-	return address.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
-}
+	// The path is taken as the server reads it, so an escaped slash counts as a slash. Go sends an
+	// Opaque in the place of the path, so an address with one does not say what is asked.
+	path, real := strings.CutPrefix(fmt.Sprintf("%s://%s%s", address.Scheme, address.Host, address.Path), realEndpoint+"/")
+	if !real || address.Opaque != "" {
+		return false
+	}
+	if slices.Contains([]string{"", http.MethodGet, http.MethodHead}, request.Method) {
+		return true
+	}
 
-// recordOf reports whether address is that of the records of the zone with zoneID at the real API, or
-// of one of them. It takes the path as the server reads it, so an escaped slash counts as a slash.
-func recordOf(address *url.URL, zoneID string) bool {
-	records := fmt.Sprintf("%s/dns_zones/%s/records", realEndpoint, zoneID)
-	sent := fmt.Sprintf("%s://%s%s", address.Scheme, address.Host, address.Path)
-	record, one := strings.CutPrefix(sent, records+"/")
+	// A record's ID is letters, digits and hyphens, so no dot, slash or backslash leads out of the records.
+	records := fmt.Sprintf(`^dns_zones/%s/records(/[0-9A-Za-z-]+)?$`, regexp.QuoteMeta(zoneID))
+	written, _ := regexp.MatchString(records, path)
 
-	return zoneID != "" && (sent == records || one && record != "" && record != "." && record != ".." && !strings.Contains(record, "/"))
+	return zoneID != "" && written
 }
 
 // sender is the HTTP client of raw. It follows no redirect, and it has no transport of its own, so
