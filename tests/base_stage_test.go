@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +56,10 @@ var runLabel = sync.OnceValue(func() string { //nolint:gochecknoglobals // one l
 // realTarget looks the test zone up once for the whole run.
 var realTarget = sync.OnceValues(openRealTarget) //nolint:gochecknoglobals // shared by every scenario
 
+// testZone holds the ID of the zone the scenarios write records in at the real API, from the moment
+// that zone was read and its marker checked.
+var testZone atomic.Pointer[string] //nolint:gochecknoglobals // read by the guard for every request
+
 func TestMain(m *testing.M) {
 	if usesRealAPI() {
 		fmt.Printf("target: the real API, in the zone %q\n", os.Getenv("SUPERSPACE_TEST_ZONE"))
@@ -61,7 +67,95 @@ func TestMain(m *testing.M) {
 		fmt.Println("target: the fake")
 	}
 
+	// A sender without a transport of its own sends through Go's default one: the clients, and raw.
+	http.DefaultTransport = guard{
+		next: pingingTransport(),
+		zoneID: func() string {
+			if id := testZone.Load(); id != nil {
+				return *id
+			}
+
+			return ""
+		},
+	}
+
 	m.Run()
+}
+
+// pingingTransport returns a copy of Go's default transport that checks a silent HTTP/2 connection. The
+// client gives its own copy that check, and takes a transport it is handed as it is.
+func pingingTransport() http.RoundTripper {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+
+	transport = transport.Clone()
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second}
+
+	return transport
+}
+
+// refusedByTheGuard is in the error of every request the guard does not send.
+const refusedByTheGuard = "outside this machine the tests only read the real API, and write records of its test zone"
+
+// guard keeps the scenarios from changing anything outside this machine but the records of the test
+// zone, and from sending the key anywhere but to the real API: that key reaches every zone of its
+// account. A transport of one's own goes round it.
+type guard struct {
+	next http.RoundTripper
+	// zoneID returns the ID of the test zone at the real API, and "" while there is none.
+	zoneID func() string
+}
+
+func (g guard) RoundTrip(request *http.Request) (*http.Response, error) {
+	if allowed(request, g.zoneID()) {
+		return g.next.RoundTrip(request)
+	}
+
+	if request.Body != nil {
+		_ = request.Body.Close()
+	}
+
+	// A dial error is how the client knows a request that never left.
+	return nil, &net.OpError{Op: "dial", Err: errors.New(refusedByTheGuard)}
+}
+
+// allowed reports whether the scenarios may send request: any to an address of this machine, where the
+// fake listens, and to the real API a read, or a write of the records of the zone with zoneID or of
+// one of them. A name such as localhost is no address: it can point anywhere.
+func allowed(request *http.Request, zoneID string) bool {
+	address := request.URL
+	if ip := net.ParseIP(address.Hostname()); ip != nil && ip.IsLoopback() {
+		return true
+	}
+
+	// The path is taken as the server reads it, so an escaped slash counts as a slash. Go sends an
+	// Opaque in the place of the path, so an address with one does not say what is asked.
+	path, real := strings.CutPrefix(fmt.Sprintf("%s://%s%s", address.Scheme, address.Host, address.Path), realEndpoint+"/")
+	if !real || address.Opaque != "" {
+		return false
+	}
+	if slices.Contains([]string{"", http.MethodGet, http.MethodHead}, request.Method) {
+		return true
+	}
+
+	// A record's ID is letters, digits and hyphens, so no dot, slash or backslash leads out of the records.
+	records := fmt.Sprintf(`^dns_zones/%s/records(/[0-9A-Za-z-]+)?$`, regexp.QuoteMeta(zoneID))
+	written, _ := regexp.MatchString(records, path)
+
+	return zoneID != "" && written
+}
+
+// rawClient is the HTTP client of raw. It follows no redirect, and it has no transport of its own, so
+// its requests pass the guard.
+func rawClient() *http.Client {
+	return &http.Client{
+		Timeout: time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func usesRealAPI() bool {
@@ -165,6 +259,7 @@ func openRealTarget() (target, error) {
 	if err != nil {
 		return target{}, err
 	}
+	testZone.Store(&zone.ID)
 
 	return target{
 		endpoint: realEndpoint,
@@ -343,13 +438,7 @@ func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	// Without it the API's 404 for an unknown path carries no JSON.
 	request.Header.Set("Accept", "application/json")
 
-	sender := &http.Client{
-		Timeout: time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	response, err := sender.Do(request)
+	response, err := rawClient().Do(request)
 	s.require.NoError(err)
 	defer func() { s.assert.NoError(response.Body.Close()) }()
 

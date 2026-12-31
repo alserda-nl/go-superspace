@@ -37,6 +37,17 @@ func (s *zonesStage) n_more_zones(count int) *zonesStage {
 	return s
 }
 
+func (s *zonesStage) a_signed_zone_in_the_fake() *zonesStage {
+	if s.target.fake == nil {
+		return s
+	}
+
+	zone := s.target.fake.SeedZone("signed.example.org")
+	_, err := s.client.Zones.SetDNSSEC(s.t.Context(), zone.ID, true)
+	s.require.NoError(err)
+	return s
+}
+
 func (s *zonesStage) the_zone_is_looked_up(name string) *zonesStage {
 	s.found, s.err = s.client.Zones.ByName(s.t.Context(), name)
 	return s
@@ -84,5 +95,28 @@ func (s *zonesStage) it_has_its_nameservers_and_records() *zonesStage {
 	s.assert.Equal(s.target.zone.Name, s.found.Name)
 	s.assert.NotEmpty(s.found.Nameservers)
 	s.assert.Subset(s.found.Records, s.target.zone.Records)
+	return s
+}
+
+// Zones without a key that can be read are counted, not named: at the real API they are the account's own.
+func (s *zonesStage) every_signed_zone_has_its_key() *zonesStage {
+	s.require.NoError(s.err)
+
+	signed, withoutKey := 0, 0
+	for _, zone := range s.listed {
+		if !zone.DNSSEC {
+			continue
+		}
+		signed++
+		if zone.DNSSECKey() == nil {
+			withoutKey++
+		}
+	}
+	if signed == 0 && s.target.fake == nil {
+		s.t.Skip("the key reaches no signed zone")
+	}
+
+	s.assert.Positive(signed)
+	s.assert.Zero(withoutKey, "signed zones whose key cannot be read, of %d", signed)
 	return s
 }

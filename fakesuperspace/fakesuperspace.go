@@ -27,6 +27,9 @@ import (
 // APIKey is the only key the fake accepts, sent as "Authorization: Bearer <key>".
 const APIKey = "fake-api-key" //nolint:gosec // the fake's own key, not a secret
 
+// AccountID is the ID of the fake's one account: every zone is in it, and a create takes no other.
+const AccountID = "0a000000-0000-4000-8000-000000000001"
+
 // Request is a request the fake received.
 type Request struct {
 	Method string
@@ -42,9 +45,11 @@ type Server struct {
 	t      testing.TB
 	routes *http.ServeMux
 
-	mu                 sync.Mutex
-	zones              []*zone
-	ids                int
+	mu    sync.Mutex
+	zones []*zone
+	ids   int
+	// keys counts the keys given out, so that each differs from the one before.
+	keys               int
 	requests           []Request
 	failures           []int
 	failuresAfterWrite []int
@@ -89,28 +94,14 @@ func (s *Server) stop() {
 	}
 }
 
-// SeedZone adds a new, empty zone. A name seeded twice gives two zones with that name.
+// SeedZone adds a new, empty zone without checking its name, so it takes a name that a create refuses,
+// such as one of three labels. A name seeded twice gives two zones with that name.
 func (s *Server) SeedZone(name string) models.Zone {
 	s.t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := time.Now().UTC()
-	added := &zone{
-		Zone: models.Zone{
-			ID:   s.newID("0b000000"),
-			Name: name,
-			Account: models.Account{
-				ID:   "0a000000-0000-4000-8000-000000000001",
-				Name: "Example",
-			},
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		Nameservers: []string{"ns1.example.net", "ns2.example.net"},
-		Records:     []*storedRecord{},
-	}
-	s.zones = append(s.zones, added)
+	added := s.addZone(name)
 
 	var seeded models.Zone
 	s.copyAs(fmt.Sprintf("zone %q", name), added, &seeded)
@@ -128,7 +119,7 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 
 	owner := s.zone(zoneID)
 	if owner == nil {
-		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned or a create answered", zoneID)
 		return models.Record{}
 	}
 
@@ -157,15 +148,15 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 	return seeded
 }
 
-// LockForRedirect makes the record refuse a change and a delete, as Superspace's API documentation
-// says a domain redirect's record does.
+// LockForRedirect makes the record refuse a change and a delete, and its zone a delete, as
+// Superspace's API documentation says of a domain redirect's record.
 func (s *Server) LockForRedirect(zoneID, recordID string) {
 	s.t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.zone(zoneID) == nil {
-		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned or a create answered", zoneID)
 		return
 	}
 

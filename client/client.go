@@ -162,11 +162,17 @@ func checkKey(key string) error {
 	switch {
 	case key == "":
 		return fmt.Errorf("%w: the API key is empty", ErrInvalidConfig)
-	case strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
+	case strings.ContainsFunc(key, spaceOrControl):
 		return fmt.Errorf("%w: the API key holds white space or a control character, such as a line break at its end", ErrInvalidConfig)
 	}
 
 	return nil
+}
+
+// spaceOrControl reports whether r is white space or a control character; the client refuses both
+// anywhere in a key and in an account ID.
+func spaceOrControl(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r)
 }
 
 // transports builds the chain every request goes through: the key, the retries, the log, then the

@@ -21,8 +21,12 @@ const (
 	// defaultPage is the page the API gives when it does not read per_page, so a shorter first page
 	// is the whole list under either size.
 	defaultPage = 50
-	// zoneKey is the member one zone comes in.
+	// zoneKey is the member one zone comes in, in a request and in an answer.
 	zoneKey = "dns_zone"
+	// accountHeader carries the ID of the account a zone is created in.
+	accountHeader = "X-Auth-Account"
+	// dnssecMember says in a request and in an answer whether a zone is signed.
+	dnssecMember = "dnssec"
 )
 
 // ZonesArea holds the calls for zones.
@@ -42,7 +46,7 @@ func (a *ZonesArea) List(ctx context.Context) ([]models.Zone, error) {
 			"page":     {strconv.Itoa(page)},
 			"per_page": {strconv.Itoa(zonesPerPage)},
 		}
-		listed, err := callFor[[]models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey}, query, nil, zonesKey, "id")
+		listed, err := callFor[[]models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey}, query, nil, zonesKey, "id", dnssecMember)
 		if err != nil {
 			return nil, fmt.Errorf("reading page %d of the zones: %w", page, err)
 		}
@@ -105,5 +109,80 @@ func ZoneByName(zones []models.Zone, name string) (*models.Zone, error) {
 
 // Get returns the zone with its name servers and records.
 func (a *ZonesArea) Get(ctx context.Context, zoneID string) (*models.Zone, error) {
-	return callFor[*models.Zone](ctx, a.client, http.MethodGet, []string{zonesKey, zoneID}, nil, nil, zoneKey, "id", "records")
+	return wholeZone(a.client.call(ctx, http.MethodGet, zonePath(zoneID), nil, nil, nil))
+}
+
+// Create makes a zone in the account and returns it as the API made it, without records and unsigned.
+// accountID is the Account.ID of a zone the account holds, and name a registrable name such as example.com.
+// After an error that is ErrMaybeStored the zone may exist: look for its name in List first.
+func (a *ZonesArea) Create(ctx context.Context, accountID, name string) (*models.Zone, error) {
+	zone, err := a.create(ctx, accountID, name)
+	if err != nil {
+		// Every create has the same path, so the error names what this one asked for.
+		return nil, fmt.Errorf("creating the zone %q in the account %q: %w", a.client.hide(name), a.client.hide(accountID), err)
+	}
+
+	return zone, nil
+}
+
+// create checks that the account ID can travel in a header, and sends the create.
+func (a *ZonesArea) create(ctx context.Context, accountID, name string) (*models.Zone, error) {
+	if accountID == "" || strings.ContainsFunc(accountID, spaceOrControl) {
+		return nil, fmt.Errorf("%w: the account ID is empty, or holds white space or a control character, such as a line break at its end", ErrInvalidArgument)
+	}
+
+	header := http.Header{accountHeader: {accountID}}
+	body := map[string]any{zoneKey: map[string]string{nameMember: name}}
+
+	zone, err := wholeZone(a.client.call(ctx, http.MethodPost, []string{zonesKey}, nil, header, body))
+	if errors.Is(err, ErrUnauthorized) {
+		return nil, fmt.Errorf("%w; the API answers this way too for an account ID it does not know", err)
+	}
+
+	return zone, err
+}
+
+// SetDNSSEC switches the signing of a zone and returns the zone as the API answers; it fails when that
+// answer does not show the zone as asked. Each signing gives a new key. Unsigning makes the name fail for
+// validating resolvers while the registry holds a DS record for it, or a resolver remembers one.
+func (a *ZonesArea) SetDNSSEC(ctx context.Context, zoneID string, on bool) (*models.Zone, error) {
+	state := "on"
+	if !on {
+		state = "off"
+	}
+	body := map[string]any{zoneKey: map[string]bool{dnssecMember: on}}
+
+	got, err := a.client.call(ctx, http.MethodPatch, zonePath(zoneID), nil, nil, body)
+	zone, err := wholeZone(got, err)
+
+	// The API answers a change it does not read with a success too.
+	if err == nil && zone.DNSSEC != on {
+		err = got.errorf("%s shows the zone with dnssec %t", got.describe(), zone.DNSSEC)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("switching DNSSEC %s: %w", state, err)
+	}
+
+	return zone, nil
+}
+
+// Delete removes a zone and every record in it: the name stops resolving, and fails for validating
+// resolvers while the registry holds a DS record for it, or a resolver remembers one. It is sent again
+// after a 5xx, so ErrNotFound can mean that this call removed the zone.
+func (a *ZonesArea) Delete(ctx context.Context, zoneID string) error {
+	return a.client.callWithoutResult(ctx, http.MethodDelete, zonePath(zoneID), nil)
+}
+
+// zonePath is the path of one zone.
+func zonePath(zoneID string) []string {
+	return []string{zonesKey, zoneID}
+}
+
+// wholeZone returns the zone of an answer that gives one with its records, or the error of its call.
+func wholeZone(got *answer, err error) (*models.Zone, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return memberAs[*models.Zone](got, zoneKey, "id", "records", dnssecMember)
 }

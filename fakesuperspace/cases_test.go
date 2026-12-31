@@ -67,11 +67,21 @@ func call(t *testing.T, fake *fakesuperspace.Server, method, path, key, body str
 func callAs(t *testing.T, fake *fakesuperspace.Server, method, path, authorization, body string) (*http.Response, string) {
 	t.Helper()
 
+	header := http.Header{}
+	if authorization != "" {
+		header.Set("Authorization", authorization)
+	}
+
+	return callWith(t, fake, method, path, header, body)
+}
+
+// callWith sends one request with header as its headers.
+func callWith(t *testing.T, fake *fakesuperspace.Server, method, path string, header http.Header, body string) (*http.Response, string) {
+	t.Helper()
+
 	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
-	if authorization != "" {
-		request.Header.Set("Authorization", authorization)
-	}
+	request.Header = header
 
 	response, err := fake.Client().Do(request)
 	require.NoError(t, err)

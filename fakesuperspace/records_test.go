@@ -88,7 +88,7 @@ func TestFake_AnUnknownPathIsAJSON404(t *testing.T) {
 		},
 		{
 			name:   "a method a zone does not take",
-			method: http.MethodDelete,
+			method: http.MethodPut,
 			path:   zonePath(zone.ID),
 		},
 		{

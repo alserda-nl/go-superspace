@@ -13,7 +13,10 @@ func (s *Server) newRoutes() *http.ServeMux {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/", unknownPath)
 	routes.HandleFunc("GET /api/dns_zones", s.listZones)
+	routes.HandleFunc("POST /api/dns_zones", s.createZone)
 	routes.HandleFunc("GET /api/dns_zones/{zone}", s.readZone)
+	routes.HandleFunc("PATCH /api/dns_zones/{zone}", s.changeZone)
+	routes.HandleFunc("DELETE /api/dns_zones/{zone}", s.deleteZone)
 	routes.HandleFunc("POST /api/dns_zones/{zone}/records", s.createRecord)
 	routes.HandleFunc("GET /api/dns_zones/{zone}/records/{record}", s.readRecord)
 	routes.HandleFunc("PATCH /api/dns_zones/{zone}/records/{record}", s.changeRecord)
@@ -111,17 +114,21 @@ func accepted(w http.ResponseWriter) {
 
 // dnsRecord returns the fields inside the wrapper of the body, a JSON object under "dns_record".
 func dnsRecord(r *http.Request) (map[string]any, bool) {
-	var (
-		body   map[string]json.RawMessage
-		fields map[string]any
-	)
+	fields, ok := jsonObject(r)["dns_record"].(map[string]any)
+
+	return fields, ok
+}
+
+// jsonObject returns the body as a JSON object, and nil when it is none.
+func jsonObject(r *http.Request) map[string]any {
+	var body map[string]any
 
 	sent, err := io.ReadAll(r.Body)
-	if err != nil || json.Unmarshal(sent, &body) != nil || json.Unmarshal(body["dns_record"], &fields) != nil {
-		return nil, false
+	if err != nil || json.Unmarshal(sent, &body) != nil {
+		return nil
 	}
 
-	return fields, fields != nil
+	return body
 }
 
 // refuseLocked uses the code as Superspace's API documentation describes it; the text is the fake's own.
@@ -140,7 +147,7 @@ func refuse(w http.ResponseWriter, code string, problems ...string) {
 
 // unknownPath answers as the API does to a request that accepts JSON; doing so for every request is the fake's own rule.
 func unknownPath(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotFound, map[string]any{"status": http.StatusNotFound, "error": "Not Found"})
+	writeStatus(w, http.StatusNotFound)
 }
 
 func unknownID(w http.ResponseWriter) {
@@ -149,7 +156,12 @@ func unknownID(w http.ResponseWriter) {
 }
 
 func badRequest(w http.ResponseWriter) {
-	writeJSON(w, http.StatusBadRequest, map[string]any{"status": http.StatusBadRequest, "error": "Bad Request"})
+	writeStatus(w, http.StatusBadRequest)
+}
+
+// writeStatus answers with a status and its name alone, as the API does where it says no more.
+func writeStatus(w http.ResponseWriter, status int) {
+	writeJSON(w, status, map[string]any{"status": status, "error": http.StatusText(status)})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
