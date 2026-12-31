@@ -114,17 +114,21 @@ func accepted(w http.ResponseWriter) {
 
 // dnsRecord returns the fields inside the wrapper of the body, a JSON object under "dns_record".
 func dnsRecord(r *http.Request) (map[string]any, bool) {
-	var (
-		body   map[string]json.RawMessage
-		fields map[string]any
-	)
+	fields, ok := jsonObject(r)["dns_record"].(map[string]any)
+
+	return fields, ok
+}
+
+// jsonObject returns the body as a JSON object, and nil when it is none.
+func jsonObject(r *http.Request) map[string]any {
+	var body map[string]any
 
 	sent, err := io.ReadAll(r.Body)
-	if err != nil || json.Unmarshal(sent, &body) != nil || json.Unmarshal(body["dns_record"], &fields) != nil {
-		return nil, false
+	if err != nil || json.Unmarshal(sent, &body) != nil {
+		return nil
 	}
 
-	return fields, fields != nil
+	return body
 }
 
 // refuseLocked uses the code as Superspace's API documentation describes it; the text is the fake's own.

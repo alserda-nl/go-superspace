@@ -119,7 +119,7 @@ func (s *Server) SeedRecord(zoneID string, record models.Record) models.Record {
 
 	owner := s.zone(zoneID)
 	if owner == nil {
-		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned or a create answered", zoneID)
 		return models.Record{}
 	}
 
@@ -156,7 +156,7 @@ func (s *Server) LockForRedirect(zoneID, recordID string) {
 	defer s.mu.Unlock()
 
 	if s.zone(zoneID) == nil {
-		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned", zoneID)
+		s.t.Fatalf("fakesuperspace: no zone with ID %q; pass the ID that SeedZone returned or a create answered", zoneID)
 		return
 	}
 

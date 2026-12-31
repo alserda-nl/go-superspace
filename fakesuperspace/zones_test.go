@@ -232,6 +232,16 @@ func switchDNSSEC(t *testing.T, fake *fakesuperspace.Server, zoneID, body string
 	return zoneOf(t, answer)
 }
 
+// deleteZone deletes the zone and requires the API's empty 202.
+func deleteZone(t *testing.T, fake *fakesuperspace.Server, zoneID string) {
+	t.Helper()
+
+	response, answer := call(t, fake, http.MethodDelete, zonePath(zoneID), fakesuperspace.APIKey, "")
+	require.Equal(t, http.StatusAccepted, response.StatusCode)
+	require.Equal(t, "application/json", response.Header.Get("Content-Type"))
+	require.Empty(t, answer)
+}
+
 // readZone returns the zone as a read answers it.
 func readZone(t *testing.T, fake *fakesuperspace.Server, zoneID string) map[string]any {
 	t.Helper()
@@ -265,6 +275,38 @@ func zoneNames(t *testing.T, fake *fakesuperspace.Server) []string {
 	return names
 }
 
+func TestFake_AZoneCreateLooksAtTheAccountFirst(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "a name the fake makes a zone for",
+			body: `{"dns_zone":{"name":"example.org"}}`,
+		},
+		{
+			name: "an empty body",
+			body: `{}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := fakesuperspace.New(t)
+
+			without, withoutAnswer := postZone(t, fake, "", tt.body)
+			unknown, unknownAnswer := postZone(t, fake, "0a000000-0000-4000-8000-000000000002", tt.body)
+
+			assert.Equal(t, http.StatusBadRequest, without.StatusCode)
+			assert.JSONEq(t, `{"errors":["Missing X-Auth-Account"]}`, withoutAnswer)
+			assert.Equal(t, http.StatusUnauthorized, unknown.StatusCode)
+			assert.Equal(t, "HTTP Token: Access denied.", unknownAnswer)
+			assert.Equal(t, `Token realm="Application"`, unknown.Header.Get("WWW-Authenticate"))
+			assert.Empty(t, zoneNames(t, fake))
+		})
+	}
+}
+
 func TestFake_RefusesAZoneCreate(t *testing.T) {
 	const (
 		notTopLevel = "Name is not a top level domain name"
@@ -273,164 +315,150 @@ func TestFake_RefusesAZoneCreate(t *testing.T) {
 
 	tests := []struct {
 		name           string
-		account        string
 		body           string
 		expectedStatus int
 		expectedBody   string
 	}{
 		{
-			name:           "no account",
-			body:           `{"dns_zone":{"name":"example.org"}}`,
-			expectedStatus: http.StatusBadRequest,
-			expectedBody:   `{"errors":["Missing X-Auth-Account"]}`,
-		},
-		{
-			name:           "an account the fake does not know",
-			account:        "0a000000-0000-4000-8000-000000000002",
-			body:           `{"dns_zone":{"name":"example.org"}}`,
-			expectedStatus: http.StatusUnauthorized,
-		},
-		{
-			name:           "no account and an empty body, which the account decides",
-			body:           `{}`,
-			expectedStatus: http.StatusBadRequest,
-			expectedBody:   `{"errors":["Missing X-Auth-Account"]}`,
-		},
-		{
-			name:           "an account the fake does not know and an empty body, which the account decides",
-			account:        "0a000000-0000-4000-8000-000000000002",
-			body:           `{}`,
-			expectedStatus: http.StatusUnauthorized,
-		},
-		{
 			name:           "an empty body",
-			account:        fakesuperspace.AccountID,
 			body:           `{}`,
 			expectedStatus: http.StatusBadRequest,
 			expectedBody:   `{"status":400,"error":"Bad Request"}`,
 		},
 		{
 			name:           "an empty wrapper",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{}}`,
 			expectedStatus: http.StatusBadRequest,
 			expectedBody:   `{"status":400,"error":"Bad Request"}`,
 		},
 		{
+			name:           "a wrapper that is no object",
+			body:           `{"dns_zone":5}`,
+			expectedStatus: http.StatusBadRequest,
+			expectedBody:   `{"status":400,"error":"Bad Request"}`,
+		},
+		{
+			name:           "a member the fake does not read, without the wrapper",
+			body:           `{"bogus":1}`,
+			expectedStatus: http.StatusBadRequest,
+			expectedBody:   `{"status":400,"error":"Bad Request"}`,
+		},
+		{
 			name:           "a body that is no JSON",
-			account:        fakesuperspace.AccountID,
 			body:           `name=example.org`,
 			expectedStatus: http.StatusBadRequest,
 			expectedBody:   `{"status":400,"error":"Bad Request"}`,
 		},
 		{
 			name:           "an empty name",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":""}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal("Name is missing"),
 		},
 		{
+			name:           "a dnssec without a name",
+			body:           `{"dns_zone":{"dnssec":true}}`,
+			expectedStatus: http.StatusUnprocessableEntity,
+			expectedBody:   refusal("Name is missing"),
+		},
+		{
 			name:           "a name that is no text",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":5}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal("Name is missing"),
 		},
 		{
 			name:           "a name below a zone",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"www.example.org"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "a name below a zone, without the wrapper",
-			account:        fakesuperspace.AccountID,
 			body:           `{"name":"www.example.org"}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "a dot at the end",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"example.org."}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "one label with a dot at its end",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"org."}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "one label",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"org"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "a space in a name below a zone",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"a b.example.org"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(notTopLevel),
 		},
 		{
 			name:           "the extension example",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"zone.example"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "the extension test",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"zone.TEST"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "the extension invalid",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"zone.invalid"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "the extension localhost",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"zone.localhost"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "an underscore in a label",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"a_b.org"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
+			name:           "an underscore in the extension",
+			body:           `{"dns_zone":{"name":"example.o_g"}}`,
+			expectedStatus: http.StatusUnprocessableEntity,
+			expectedBody:   refusal(invalid),
+		},
+		{
+			name:           "a letter outside a to z",
+			body:           `{"dns_zone":{"name":"é.org"}}`,
+			expectedStatus: http.StatusUnprocessableEntity,
+			expectedBody:   refusal(invalid),
+		},
+		{
 			name:           "a label of 64 letters",
-			account:        fakesuperspace.AccountID,
 			body:           fmt.Sprintf(`{"dns_zone":{"name":"%s.org"}}`, strings.Repeat("a", 64)),
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "an empty label",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":".org"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal(invalid),
 		},
 		{
 			name:           "a name a zone has, in other capitals",
-			account:        fakesuperspace.AccountID,
 			body:           `{"dns_zone":{"name":"EXAMPLE.COM"}}`,
 			expectedStatus: http.StatusUnprocessableEntity,
 			expectedBody:   refusal("Name is already in use"),
@@ -440,18 +468,14 @@ func TestFake_RefusesAZoneCreate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := fakesuperspace.New(t)
+			fake.SeedZone("example.net")
 			fake.SeedZone("example.com")
 
-			response, answer := postZone(t, fake, tt.account, tt.body)
+			response, answer := postZone(t, fake, fakesuperspace.AccountID, tt.body)
 
 			assert.Equal(t, tt.expectedStatus, response.StatusCode)
-			if tt.expectedBody != "" {
-				assert.JSONEq(t, tt.expectedBody, answer)
-			} else {
-				assert.Equal(t, "HTTP Token: Access denied.", answer)
-				assert.Equal(t, `Token realm="Application"`, response.Header.Get("WWW-Authenticate"))
-			}
-			assert.Equal(t, []string{"example.com"}, zoneNames(t, fake))
+			assert.JSONEq(t, tt.expectedBody, answer)
+			assert.Equal(t, []string{"example.com", "example.net"}, zoneNames(t, fake))
 		})
 	}
 }
@@ -485,9 +509,9 @@ func TestFake_CreatesAZone(t *testing.T) {
 			expected: "example.org",
 		},
 		{
-			name:     "digits and a hyphen in a label",
-			body:     `{"dns_zone":{"name":"my-shop24.org"}}`,
-			expected: "my-shop24.org",
+			name:     "the first and last letters and digits, and a hyphen",
+			body:     `{"dns_zone":{"name":"AZ-az09.org"}}`,
+			expected: "az-az09.org",
 		},
 		{
 			name:     "a label of 63 letters",
@@ -643,19 +667,27 @@ func TestFake_ASwitchToWhatAZoneIsChangesNothing(t *testing.T) {
 	}
 }
 
-func TestFake_SigningAgainGivesANewKey(t *testing.T) {
+func TestFake_EachSigningGivesANewKey(t *testing.T) {
 	fake := fakesuperspace.New(t)
 	zoneID := idOf(t, createZone(t, fake, "example.org"))
+	otherID := idOf(t, createZone(t, fake, "example.net"))
 
 	first := switchDNSSEC(t, fake, zoneID, switchOn)
+	other := switchDNSSEC(t, fake, otherID, switchOn)
 	switchDNSSEC(t, fake, zoneID, switchOff)
-	second := switchDNSSEC(t, fake, zoneID, switchOn)
+	again := switchDNSSEC(t, fake, zoneID, switchOn)
+	deleteZone(t, fake, zoneID)
+	remade := switchDNSSEC(t, fake, idOf(t, createZone(t, fake, "example.org")), switchOn)
 
-	firstKey, _ := first["dnssec_data"].(map[string]any)
-	secondKey, _ := second["dnssec_data"].(map[string]any)
-	require.NotNil(t, firstKey["KeyTag"])
-	assert.NotEqual(t, firstKey["KeyTag"], secondKey["KeyTag"])
-	assert.NotEqual(t, firstKey["DsRecord"], secondKey["DsRecord"])
+	for _, member := range []string{"KeyTag", "Digest", "PublicKey", "DsRecord"} {
+		values := map[any]bool{}
+		for _, signed := range []map[string]any{first, other, again, remade} {
+			key, ok := signed["dnssec_data"].(map[string]any)
+			require.True(t, ok, signed)
+			values[key[member]] = true
+		}
+		assert.Len(t, values, 4, member)
+	}
 }
 
 func TestFake_ASwitchReadsItsBody(t *testing.T) {
@@ -736,6 +768,16 @@ func TestFake_ASwitchReadsItsBody(t *testing.T) {
 		})
 	}
 
+	t.Run("null for a zone that is not signed", func(t *testing.T) {
+		fake := fakesuperspace.New(t)
+		made := createZone(t, fake, "example.org")
+
+		response, _ := call(t, fake, http.MethodPatch, zonePath(idOf(t, made)), fakesuperspace.APIKey, `{"dns_zone":{"dnssec":null}}`)
+
+		assert.Equal(t, http.StatusInternalServerError, response.StatusCode)
+		assert.Equal(t, made, readZone(t, fake, idOf(t, made)))
+	})
+
 	t.Run("an ID no zone has, whatever the body", func(t *testing.T) {
 		fake := fakesuperspace.New(t)
 
@@ -770,26 +812,35 @@ func TestFake_ADeleteTakesTheZoneAndItsRecords(t *testing.T) {
 				switchDNSSEC(t, fake, zoneID, switchOn)
 			}
 
-			response, answer := call(t, fake, http.MethodDelete, zonePath(zoneID), fakesuperspace.APIKey, "")
+			deleteZone(t, fake, zoneID)
 
-			assert.Equal(t, http.StatusAccepted, response.StatusCode)
-			assert.Equal(t, "application/json", response.Header.Get("Content-Type"))
-			assert.Empty(t, answer)
 			assert.Equal(t, []string{"example.com"}, zoneNames(t, fake))
 			for _, gone := range []string{zonePath(zoneID), recordsPath(zoneID), recordPath(zoneID, recordID)} {
 				after, _ := call(t, fake, http.MethodGet, gone, fakesuperspace.APIKey, "")
 				assert.Equal(t, http.StatusNotFound, after.StatusCode, gone)
 			}
 
-			again, _ := call(t, fake, http.MethodDelete, zonePath(zoneID), fakesuperspace.APIKey, "")
+			again, againAnswer := call(t, fake, http.MethodDelete, zonePath(zoneID), fakesuperspace.APIKey, "")
 			remade := createZone(t, fake, "example.org")
 
 			assert.Equal(t, http.StatusNotFound, again.StatusCode)
+			assert.Empty(t, againAnswer)
 			assert.NotEqual(t, zoneID, remade["id"])
 			assert.Empty(t, remade["records"])
 			assert.Equal(t, false, remade["dnssec"])
 		})
 	}
+}
+
+func TestFake_ADeleteLeavesAnotherZoneOfTheNameAlone(t *testing.T) {
+	// SeedZone makes a second zone of one name, which a create does not.
+	fake := fakesuperspace.New(t)
+	first, second := fake.SeedZone("example.com"), fake.SeedZone("example.com")
+
+	deleteZone(t, fake, first.ID)
+
+	assert.Equal(t, second.ID, readZone(t, fake, second.ID)["id"])
+	assert.Equal(t, []string{"example.com"}, zoneNames(t, fake))
 }
 
 func TestFake_AZoneOfASiteOrARedirectRefusesItsDelete(t *testing.T) {

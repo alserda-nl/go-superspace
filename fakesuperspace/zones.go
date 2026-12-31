@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -66,7 +65,7 @@ func positive(text string, fallback int) int {
 }
 
 // addZone adds a new zone called name, empty and not signed; the caller holds the lock.
-// Filling its name servers at once is the fake's own rule.
+// Like the API it fills the name servers at once.
 func (s *Server) addZone(name string) *zone {
 	now := time.Now().UTC()
 	added := &zone{
@@ -145,6 +144,7 @@ func badLabel(label string) bool {
 }
 
 func (s *Server) changeZone(w http.ResponseWriter, r *http.Request) {
+	// Looking at the ID before the body is the fake's own order.
 	found := s.zone(r.PathValue("zone"))
 	if found == nil {
 		unknownID(w)
@@ -188,6 +188,7 @@ func (s *Server) sign(z *zone, on bool) {
 	tag := 10000 + s.keys
 	digest := fmt.Sprintf("%064X", tag)
 
+	// Algorithm 13 is ECDSA P-256 with SHA-256, digest type 2 is SHA-256, and 257 marks a key-signing key.
 	// A map of these values always encodes.
 	z.DNSSECData, _ = json.Marshal(map[string]any{
 		"Enabled":      true,
@@ -209,7 +210,7 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Both refusals are as Superspace's API documentation describes them.
+	// Both refusals are as Superspace's API documentation describes them; their order is the fake's own.
 	switch {
 	case slices.ContainsFunc(found.Records, func(record *storedRecord) bool { return record.HasSite() }):
 		refuse(w, "", "Unable to delete, has linked sites.")
@@ -228,16 +229,10 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request) {
 }
 
 // dnsZone returns the fields of the body's "dns_zone" object, or without one the body's own name and
-// dnssec, and false when that leaves nothing. The API reads a name without the wrapper; making a zone
-// from such a name, and reading a dnssec that way, are the fake's own rules.
+// dnssec, and false when that leaves nothing. The API reads a name without the wrapper; what else comes
+// of a body without it is the fake's own rule.
 func dnsZone(r *http.Request) (map[string]any, bool) {
-	var body map[string]any
-
-	sent, err := io.ReadAll(r.Body)
-	if err != nil || json.Unmarshal(sent, &body) != nil {
-		return nil, false
-	}
-
+	body := jsonObject(r)
 	fields, wrapped := body[zoneWrapper].(map[string]any)
 	if !wrapped {
 		fields = map[string]any{}
