@@ -16,6 +16,7 @@ It needs the Go version that `go.mod` names, or a newer one.
 
 - A key is made in Superspace's dashboard, under My Settings, Developer, API keys; its value is shown once ([documentation](https://docs.superspace.nl/en/api/api-keys)).
 - By the API's documentation a key reaches every zone its user reaches, and can be limited to a list of IP addresses. There is no key for one zone and none that only reads, so keep it as you would a password.
+- By the API's documentation a user needs the edit permission on a zone's account to write its records and switch its DNSSEC, and the delete permission to delete the zone. The key of a user without that permission gets a 403.
 - The client sends the key as a bearer token, to the endpoint's scheme and host only.
 
 ## Usage
@@ -69,7 +70,7 @@ func main() {
 The calls are `Zones.List`, `Zones.ByName`, `Zones.Get` (the zone with its records and name servers), `Zones.Create`, `Zones.SetDNSSEC`, `Zones.Delete`, `Records.Get`, `Records.Create`, `Records.Update` and `Records.Delete`. Records of the types A, AAAA, CNAME, TXT, MX, SRV, CAA, NS, SVCB, HTTPS and TLSA can be created; `models.CreatableTypes` returns them.
 
 - `Zones.List` reads the list once; `client.ZoneByName` picks a zone from it, so several names need one read.
-- `Zones.ByName` reads the whole list on every call and returns the list's entry, without records.
+- `Zones.ByName` reads the whole list on every call and returns the list's entry, without records and name servers.
 - `Records.Create` adds a record also when the zone holds an equal one.
 
 ## Zones and DNSSEC
@@ -106,13 +107,13 @@ if key == nil {
 log.Printf("the DS record for the registry: %s", key.DSRecord)
 ```
 
-- **A create needs the ID of the account** the zone goes in: the `Account.ID` of a zone that account holds. The client has no call for accounts, so for an account without a zone the ID comes from elsewhere. The API answers an account ID it does not know with a 401, as it answers a wrong key.
-- **The API makes a zone for a registrable name only,** such as `example.org`, and stores the name in lower case. A name below one, such as `www.example.org`, and a name with a dot at its end are refused with the code `invalid_zone`. A name that has a zone already is refused with that code too; the message, such as `Name is already in use`, says which of them it is. The API does not ask whether the name is registered: it makes a zone for a free name too.
-- **The client does not check that a new zone's `Nameservers` are filled.** Check the list before the name servers go to a registrar, and read the zone again with `Zones.Get` when it is empty.
-- **Signing a zone is half of DNSSEC.** A signed zone validates only once the registry holds the DS record of its key, and the client does not put it there. `Zone.DNSSECKey` returns the key with that record. A zone gets a new key each time it is signed, so the registry's record is for one signing: after a switch off and on, or a delete and a create, it has to be replaced.
-- **Unsigning a zone, or deleting it, while the registry holds its DS record makes the name fail** for validating resolvers. `Zones.SetDNSSEC` and `Zones.Delete` do not look at the registry.
-- **`Zones.Delete(ctx, zone.ID)` deletes the zone with every record in it, and the name stops resolving.** The API does not ask whether the zone still holds records. By its documentation it refuses a zone that still has a site or a domain linked to it, or a redirect, with a 422 and the message `Unable to delete, has linked sites.` or `Unable to delete, has redirects.`
-- **`Zone.DNSSECKey` returns the whole key or nil.** It is nil for a zone that is not signed, and also when a field of the API's key is missing, empty or in another form, so that half a key is never passed on. `Zone.DNSSEC` says whether the zone is signed, and `Zone.DNSSECData` holds the key as the API sent it.
+- **A create needs the ID of the account** the zone goes in: the `Account.ID` of a zone that account holds. The client has no call for accounts. For an account without a zone, the API's documentation describes a [list of accounts](https://docs.superspace.nl/en/api/accounts) with the ID of each. The API answers an account ID it does not know with a 401, as it answers a wrong key.
+- **The API makes a zone for a registrable name only,** such as `example.org`, and stores the name in lower case. A name below one, such as `www.example.org`, and a name with a dot at its end are refused with the code `invalid_zone`. A name that has a zone already is refused with that code too; the message, such as `Name is already in use`, says which of them it is. A `.nl` name that nobody registered gets a zone too.
+- **An empty `Nameservers` is no error to the client.** Look at the list before the name servers go to a registrar, and read the zone again with `Zones.Get` when it is empty.
+- **Signing a zone is half of DNSSEC.** A signed zone validates only once the registry holds the DS record of its key. The domain's registrar puts it there, not this client: `Zone.DNSSECKey` returns the key with that record, to hand over once the zone's name servers answer with the key. A zone gets a new key each time it is signed, so the registry's record is for one signing: after a switch off and on, or a delete and a create, it has to be replaced.
+- **Unsigning a zone, or deleting it, while a resolver can still get or remember its DS record makes the name fail** for validating resolvers. The registry gives the record out until it drops it, and a resolver remembers it for its TTL after that, so the name stays up only when the record is gone from the registry and its TTL has passed since. `Zones.SetDNSSEC` and `Zones.Delete` do not look at the registry.
+- **`Zones.Delete(ctx, zone.ID)` deletes the zone with every record in it, and the name stops resolving.** The API does not ask whether the zone still holds records, and the client cannot bring a zone back: keep what `Zones.Get` returns when you may need the records again. By its documentation the API refuses a zone that still has a site or a domain linked to it, or a redirect, with a 422 and the message `Unable to delete, has linked sites.` or `Unable to delete, has redirects.`
+- **`Zone.DNSSECKey` returns the whole key or nil.** It is nil for a zone that is not signed, and also when a field of the API's key is missing, empty or in another form, so that half a key is never passed on. `Zone.DNSSEC` says whether the zone is signed, and `Zone.DNSSECData` holds the key as the API sent it. The `DsConfigured` in it does not say whether the registry holds the DS record.
 
 ## Options
 
@@ -134,7 +135,7 @@ client.New(key,
 - `WithRateLimitTimeout` bounds the waits while the API answers nothing but 429: once they add up to it, the call fails with the 429, and so does each later call that gets one. It bounds the waits, not the attempts; a call's context bounds the whole call and ends a wait.
 - The waits are added up from zero again when the API answers something else, or that long after the last refused attempt the client waited for.
 - The default outlasts the 10 minutes in which the API's documentation counts its limit of 600 requests. `WithRateLimitTimeout(0)` returns the first 429 at once.
-- By the API's documentation it also counts the zones made in an hour, 300 at most, and answers a create over that with a 429 as well. The default does not outlast that hour, and the client's other requests wait along: for many zone creates, use a client of its own with a short `WithRateLimitTimeout`.
+- By the API's documentation it also limits how many zones are made in an hour, not counting zones of names registered with Superspace, and answers a create over that limit with a 429 as well. The default does not outlast that hour, and the client's other requests wait along: for many zone creates, use a client of its own with a short `WithRateLimitTimeout`.
 
 ### When the API fails (a 500, 502, 503 or 504)
 
@@ -162,7 +163,7 @@ client.New(key,
 
 ## Errors
 
-Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a record's ID or a zone's records, is an error too. So is a switch of DNSSEC whose answer does not show the zone as asked. A record in an answer that lacks its ID, its type, its name, its value, its TTL or its `site` is an error as well: the API has no version, so a renamed field has to fail and not read as something else.
+Every answer that is no success, a status of 300 or above, comes back as a `*client.APIError` with the method, the path, the status, the API's messages and code, and the number of attempts. A 200 without what the call needs, such as a zone's ID, its records or its `dnssec`, is an error too. So is a switch of DNSSEC whose answer does not show the zone as asked. A record in an answer that lacks its ID, its type, its name, its value, its TTL or its `site` is an error as well: the API has no version, so a renamed field has to fail and not read as something else.
 
 A redirect is followed only to the endpoint's scheme and host, and only when it keeps the method: after a 301, 302 or 303 Go would send a POST, PATCH or DELETE on as a GET, and the key goes to no other host. A redirect the client does not follow is a `*client.APIError` too, with the redirect's status and the reason.
 
@@ -202,7 +203,7 @@ func TestSomething(t *testing.T) {
 
 The fake keeps zones and records in memory and stops when the test ends. `SeedRecord` stores a record as given, `FailNext` and `FailNextAfterWrite` answer the next requests with a status, and `Requests` returns what the fake received.
 
-`fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. Where the API knows which extensions exist, the fake creates a zone for a name of two labels, whatever its extension, except `.example`, `.invalid`, `.localhost` and `.test`. `SeedZone` checks no name, so it makes a zone for any other name, such as `example.co.uk`.
+`fakesuperspace.AccountID` is the ID of the fake's one account, for `Zones.Create`. Where the API knows which extensions exist, the fake creates a zone for a name of two labels of letters, digits and hyphens, whatever its extension, except `.example`, `.invalid`, `.localhost` and `.test`. `SeedZone` checks no name, so it makes a zone for any other name, such as `example.co.uk`.
 
 Sign a zone with `Zones.SetDNSSEC`: it gets a made-up key, and a new one each time it goes from unsigned to signed. As at the API, a zone can be signed straight after its create, and a signed zone is deleted like any other. A zone that holds a record with a `Site`, or one locked with `LockForRedirect`, refuses its delete, and a new zone has its name servers at once.
 
