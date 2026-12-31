@@ -404,7 +404,7 @@ func TestCall_FollowsARedirectOnlyToTheEndpointsHostAndWithItsMethod(t *testing.
 			method:           http.MethodPost,
 			status:           http.StatusMovedPermanently,
 			location:         "/login",
-			expected:         "superspace: POST /api/dns_zones/z: 301 Moved Permanently: the redirect to /login would turn the POST into a GET; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
+			expected:         "superspace: POST /api/dns_zones/z: 301 Moved Permanently: the redirect to /login would turn the POST into a GET; the request was sent, so the API may have stored it: look for it before creating it again",
 			expectedRequests: 1,
 		},
 		{
@@ -762,13 +762,13 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			name:     "a create without its object",
 			answer:   `{}`,
 			call:     create,
-			expected: "superspace: POST /api/dns_zones/z/records: the 200 answer (application/json) holds no dns_record: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: the 200 answer (application/json) holds no dns_record: {}; the request was sent, so the API may have stored it: look for it before creating it again",
 		},
 		{
 			name:     "a create whose record has no ID",
 			answer:   `{"dns_record":{}}`,
 			call:     create,
-			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
+			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the request was sent, so the API may have stored it: look for it before creating it again",
 		},
 		{
 			name:   "a zone create whose zone has no ID",
@@ -777,7 +777,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
 				return err
 			},
-			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no id: {}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no id: {}; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 		{
 			name:   "a zone create whose zone has no records",
@@ -786,7 +786,7 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
 				return err
 			},
-			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z"}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z"}; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 		{
 			name:   "a switch whose zone has no ID",
@@ -819,13 +819,13 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			name:     "a create whose record has an empty ID",
 			answer:   `{"dns_record":{"id":""}}`,
 			call:     create,
-			expected: `superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {"id":""}; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+			expected: `superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {"id":""}; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 		{
 			name:     "a create whose record is a list",
 			answer:   `{"dns_record":[{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]}`,
 			call:     create,
-			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again`,
+			expected: `superspace: POST /api/dns_zones/z/records: decoding dns_record: json: cannot unmarshal array into Go value of type models.Record: [{"id":"r","record_type":0,"name":"www","value":"192.0.2.1","ttl":300,"site":null}]; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 	}
 
@@ -1124,14 +1124,14 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 			method:   http.MethodPost,
 			status:   http.StatusCreated,
 			read:     `{"dns_record":{"id":"r","na`,
-			expected: "superspace: POST /api/dns_zones/z: reading the 201 answer: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
+			expected: "superspace: POST /api/dns_zones/z: reading the 201 answer: unexpected EOF; the request was sent, so the API may have stored it: look for it before creating it again",
 		},
 		{
 			name:     "a create's 503, with the advice last",
 			method:   http.MethodPost,
 			status:   http.StatusServiceUnavailable,
 			read:     "busy",
-			expected: "superspace: POST /api/dns_zones/z: 503 Service Unavailable: busy: reading the 503 answer: unexpected EOF; the API may have stored it, so read the zone, or for a new zone the list of zones, before creating it again",
+			expected: "superspace: POST /api/dns_zones/z: 503 Service Unavailable: busy: reading the 503 answer: unexpected EOF; the request was sent, so the API may have stored it: look for it before creating it again",
 			apiError: true,
 		},
 		{

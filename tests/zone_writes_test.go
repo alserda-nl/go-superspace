@@ -67,7 +67,7 @@ func TestZoneWrites_ASwitchWhoseAnswerIsLostEndsWithOneKey(t *testing.T) {
 }
 
 func TestZoneWrites_ACreateWhoseAnswerIsLostIsNotSentAgain(t *testing.T) {
-	// The zone may exist, so the error says to read the list of zones before creating it again.
+	// The zone may exist, so the error says to look for it before creating it again.
 	given, when, then := newZoneWritesStage(t)
 
 	given.the_next_write_is_carried_out_and_answered_500()
