@@ -98,7 +98,7 @@ func (s *zonesStage) it_has_its_nameservers_and_records() *zonesStage {
 	return s
 }
 
-// A failure counts the zones and names none, since at the real API they are the account's own.
+// Zones without a key that can be read are counted, not named: at the real API they are the account's own.
 func (s *zonesStage) every_signed_zone_has_its_key() *zonesStage {
 	s.require.NoError(s.err)
 

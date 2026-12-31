@@ -28,8 +28,8 @@ type Account struct {
 	Name string `json:"name"`
 }
 
-// DNSSECKey is the key a zone is signed with, and the DS record a registry needs for it. KeyTag,
-// Algorithm and Flags are the numbers those records hold (RFC 4034).
+// DNSSECKey is the key a zone is signed with, and the DS record a registry needs for it. KeyTag and
+// Algorithm are the numbers in that record, and Flags is the one in the zone's DNSKEY record (RFC 4034).
 type DNSSECKey struct {
 	// DSRecord is the whole DS record as text, such as "example.com. 3600 IN DS 12345 13 2 0123ABCD".
 	DSRecord  string

@@ -16,7 +16,7 @@ It needs the Go version that `go.mod` names, or a newer one.
 
 - A key is made in Superspace's dashboard, under My Settings, Developer, API keys; its value is shown once ([documentation](https://docs.superspace.nl/en/api/api-keys)).
 - By the API's documentation a key reaches every zone its user reaches, and can be limited to a list of IP addresses. There is no key for one zone and none that only reads, so keep it as you would a password.
-- By the API's documentation a user needs the edit permission on a zone's account to write its records and switch its DNSSEC, and the delete permission to delete the zone. The key of a user without that permission gets a 403.
+- By the API's documentation a user needs the edit permission on an account to make a zone in it, write the records of its zones and switch their DNSSEC, and the delete permission to delete a zone. The key of a user without that permission gets a 403.
 - The client sends the key as a bearer token, to the endpoint's scheme and host only.
 
 ## Usage
