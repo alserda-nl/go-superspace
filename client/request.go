@@ -35,7 +35,7 @@ func (c *Client) apiURL(segments []string, query url.Values) (*url.URL, error) {
 	return &address, nil
 }
 
-// What a record's check reads in an answer.
+// The members' names in a request and in an answer.
 const (
 	nameMember  = "name"
 	siteMember  = "site"
@@ -47,20 +47,25 @@ const (
 
 // callFor sends a call and returns the answer's member name, which must hold each of the required
 // fields; when the member is a list, each of its entries must.
-func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, header http.Header, body any, name string, required ...string) (T, error) {
-	var none T
-
-	got, err := c.call(ctx, method, segments, query, header, body)
+func callFor[T any](ctx context.Context, c *Client, method string, segments []string, query url.Values, body any, name string, required ...string) (T, error) {
+	got, err := c.call(ctx, method, segments, query, nil, body)
 	if err != nil {
+		var none T
 		return none, err
 	}
+
+	return memberAs[T](got, name, required...)
+}
+
+// memberAs returns the answer's member called name, which must hold each of the required fields.
+func memberAs[T any](got *answer, name string, required ...string) (T, error) {
+	var none, member T
 
 	raw, err := got.member(name, required)
 	if err != nil {
 		return none, err
 	}
 
-	var member T
 	if err := json.Unmarshal(raw, &member); err != nil {
 		return none, got.errorf("decoding %s: %w: %s", name, hiding(got.hide, err), got.shown(raw))
 	}

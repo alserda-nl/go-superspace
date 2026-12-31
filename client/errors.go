@@ -128,8 +128,8 @@ func (e *APIError) mayHaveStored() bool {
 }
 
 // Is matches ErrNotFound for a 404 with an empty body, ErrUnauthorized for a 401, and ErrMaybeStored
-// for a create that was not refused. A 404 with a body is an unknown path or a proxy's page, not a
-// record that is gone.
+// for a create that was not refused. A 404 with a body is an unknown path or a proxy's page, not an
+// ID the API does not know.
 func (e *APIError) Is(target error) bool {
 	switch target {
 	case ErrNotFound:

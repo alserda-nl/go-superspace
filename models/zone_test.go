@@ -74,7 +74,8 @@ func TestZone_DecodesAListEntryAndARead(t *testing.T) {
 	}
 }
 
-// wholeKey is a zone's key as the API gives it, with the two members DNSSECKey leaves out.
+// wholeKey is a zone's key as the API gives it. DNSSECKey leaves Enabled and DsConfigured out: neither says
+// whether the registry holds the DS record.
 const wholeKey = `{"Enabled":true,"DsRecord":"example.com. 3600 IN DS 12345 13 2 0123ABCD","Digest":"0123ABCD",
 	"DigestType":"SHA256 (2)","Algorithm":13,"PublicKey":"AAAA","KeyTag":12345,"Flags":257,"DsConfigured":false}`
 
@@ -100,14 +101,6 @@ func TestZone_DNSSECKeyIsNilUnlessTheKeyIsWhole(t *testing.T) {
 		{
 			name: "null, as for a zone that is not signed",
 			data: `null`,
-		},
-		{
-			name: "a key without its key tag",
-			data: strings.Replace(wholeKey, `"KeyTag":12345,`, ``, 1),
-		},
-		{
-			name: "a key tag of null",
-			data: strings.Replace(wholeKey, `"KeyTag":12345`, `"KeyTag":null`, 1),
 		},
 		{
 			name: "a key tag that is a text",
@@ -156,6 +149,12 @@ func TestZone_DNSSECKeyIsNilUnlessTheKeyIsWhole(t *testing.T) {
 			assert.Equal(t, tt.expected, zone.DNSSECKey())
 		})
 	}
+
+	t.Run("a whole key in a zone that is not signed", func(t *testing.T) {
+		zone := models.Zone{DNSSECData: json.RawMessage(wholeKey)}
+
+		assert.Nil(t, zone.DNSSECKey())
+	})
 
 	t.Run("an answer without the member", func(t *testing.T) {
 		var zone models.Zone

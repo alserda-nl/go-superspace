@@ -179,11 +179,11 @@ func TestZonesByName_TakesTheWholeName(t *testing.T) {
 			client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				requests++
 				_, _ = io.WriteString(w, `{"dns_zones":[
-					{"id":"other","name":"notexample.com"},
-					{"id":"org","name":"example.org"},
-					{"id":"net","name":"example.net."},
-					{"id":"first","name":"twice.example.com"},
-					{"id":"second","name":"Twice.example.com"}
+					{"id":"other","name":"notexample.com","dnssec":false},
+					{"id":"org","name":"example.org","dnssec":false},
+					{"id":"net","name":"example.net.","dnssec":false},
+					{"id":"first","name":"twice.example.com","dnssec":false},
+					{"id":"second","name":"Twice.example.com","dnssec":false}
 				]}`)
 			})
 
@@ -291,8 +291,8 @@ func TestZonesCreate_RefusesAnAccountIDItCannotSend(t *testing.T) {
 			accountID: "account-1 ",
 		},
 		{
-			name:      "a space inside it",
-			accountID: "account 1",
+			name:      "a control character that is no white space",
+			accountID: "account-1\x00",
 		},
 		{
 			name:      "a no-break space at its end",
@@ -312,7 +312,7 @@ func TestZonesCreate_RefusesAnAccountIDItCannotSend(t *testing.T) {
 			assert.Nil(t, zone)
 			require.ErrorIs(t, err, ErrInvalidArgument)
 			assert.NotErrorIs(t, err, ErrMaybeStored)
-			assert.Contains(t, err.Error(), "account ID")
+			assert.EqualError(t, err, fmt.Sprintf("creating the zone \"example.org\" in the account %q: superspace: invalid argument: the account ID is empty, or holds white space or a control character, such as a line break at its end", tt.accountID))
 			assert.Zero(t, requests)
 		})
 	}
@@ -445,6 +445,12 @@ func TestZonesSetDNSSEC_SendsTheSwitch(t *testing.T) {
 			expectedKey: true,
 		},
 		{
+			name:     "on, answered without a key that can be read",
+			on:       true,
+			answer:   `{"dns_zone":{"id":"z","dnssec":true,"dnssec_data":null,"records":[]}}`,
+			expected: `{"dns_zone":{"dnssec":true}}`,
+		},
+		{
 			name:     "off",
 			on:       false,
 			answer:   zoneAnswer,
@@ -493,13 +499,13 @@ func TestZonesSetDNSSEC_FailsWhenTheAnswerDoesNotShowTheSwitch(t *testing.T) {
 			name:     "on, answered with a zone that is not signed",
 			on:       true,
 			answer:   zoneAnswer,
-			expected: "switching DNSSEC on: superspace: the API's answer shows the zone z as not signed",
+			expected: "switching DNSSEC on: superspace: PATCH /api/dns_zones/z: the 200 answer (application/json) shows the zone with dnssec false; the API may have carried this out",
 		},
 		{
 			name:     "off, answered with a zone that is signed",
 			on:       false,
 			answer:   signedAnswer,
-			expected: "switching DNSSEC off: superspace: the API's answer shows the zone z as signed",
+			expected: "switching DNSSEC off: superspace: PATCH /api/dns_zones/z: the 200 answer (application/json) shows the zone with dnssec true; the API may have carried this out",
 		},
 	}
 
@@ -569,6 +575,17 @@ func TestZonesDelete_ARefusalCarriesTheAPIsText(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode)
 	assert.Equal(t, []string{"Unable to delete, has linked sites."}, apiErr.Messages)
 	assert.Empty(t, apiErr.Code)
+}
+
+func TestZonesDelete_FailsOnASuccessThatIsNoJSON(t *testing.T) {
+	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>sign in</html>")
+	})
+
+	err := client.Zones.Delete(t.Context(), "z")
+
+	require.EqualError(t, err, "superspace: DELETE /api/dns_zones/z: the 200 answer (text/html) is not JSON: <html>sign in</html>; the API may have carried this out")
 }
 
 func TestZonesDelete_RemovesTheZone(t *testing.T) {

@@ -687,6 +687,18 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 		_, err := client.Zones.Get(t.Context(), "z")
 		return err
 	}
+	zoneList := func(t *testing.T, client *Client) error {
+		_, err := client.Zones.List(t.Context())
+		return err
+	}
+	zoneCreate := func(t *testing.T, client *Client) error {
+		_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
+		return err
+	}
+	zoneSwitch := func(t *testing.T, client *Client) error {
+		_, err := client.Zones.SetDNSSEC(t.Context(), "z", true)
+		return err
+	}
 	create := func(t *testing.T, client *Client) error {
 		_, err := client.Records.Create(t.Context(), "z", models.RecordCreate{})
 		return err
@@ -729,6 +741,18 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			expected: `superspace: GET /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z","records":null}`,
 		},
 		{
+			name:     "a zone read without dnssec, which would read as a zone that is not signed",
+			answer:   `{"dns_zone":{"id":"z","records":[]}}`,
+			call:     zoneRead,
+			expected: `superspace: GET /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no dnssec: {"id":"z","records":[]}`,
+		},
+		{
+			name:     "a zone read with null for its dnssec",
+			answer:   `{"dns_zone":{"id":"z","records":[],"dnssec":null}}`,
+			call:     zoneRead,
+			expected: `superspace: GET /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no dnssec: {"id":"z","records":[],"dnssec":null}`,
+		},
+		{
 			name:     "a zone read with nothing at all",
 			answer:   "",
 			call:     zoneRead,
@@ -741,21 +765,21 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			expected: "superspace: GET /api/dns_zones/z: the 200 answer (application/json) is empty",
 		},
 		{
-			name:   "the list of zones with an entry that has no ID",
-			answer: `{"dns_zones":[{"id":"a"},{"name":"example.com"}]}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.List(t.Context())
-				return err
-			},
+			name:     "the list of zones with an entry that has no ID",
+			answer:   `{"dns_zones":[{"id":"a","dnssec":false},{"name":"example.com"}]}`,
+			call:     zoneList,
 			expected: `reading page 1 of the zones: superspace: GET /api/dns_zones: entry 2 of the dns_zones of the 200 answer (application/json) holds no id: {"name":"example.com"}`,
 		},
 		{
-			name:   "the list of zones without its member",
-			answer: `{}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.List(t.Context())
-				return err
-			},
+			name:     "the list of zones with an entry that has no dnssec, which would read as a zone that is not signed",
+			answer:   `{"dns_zones":[{"id":"a","dnssec":false},{"id":"b"}]}`,
+			call:     zoneList,
+			expected: `reading page 1 of the zones: superspace: GET /api/dns_zones: entry 2 of the dns_zones of the 200 answer (application/json) holds no dnssec: {"id":"b"}`,
+		},
+		{
+			name:     "the list of zones without its member",
+			answer:   `{}`,
+			call:     zoneList,
 			expected: "reading page 1 of the zones: superspace: GET /api/dns_zones: the 200 answer (application/json) holds no dns_zones: {}",
 		},
 		{
@@ -771,39 +795,33 @@ func TestCall_A200WithoutWhatItMustHold(t *testing.T) {
 			expected: "superspace: POST /api/dns_zones/z/records: the dns_record of the 200 answer (application/json) holds no id: {}; the request was sent, so the API may have stored it: look for it before creating it again",
 		},
 		{
-			name:   "a zone create whose zone has no ID",
-			answer: `{"dns_zone":{}}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
-				return err
-			},
+			name:     "a zone create whose zone has no ID",
+			answer:   `{"dns_zone":{}}`,
+			call:     zoneCreate,
 			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no id: {}; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 		{
-			name:   "a zone create whose zone has no records",
-			answer: `{"dns_zone":{"id":"z"}}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.Create(t.Context(), "account-1", "example.org")
-				return err
-			},
+			name:     "a zone create whose zone has no records",
+			answer:   `{"dns_zone":{"id":"z"}}`,
+			call:     zoneCreate,
 			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z"}; the request was sent, so the API may have stored it: look for it before creating it again`,
 		},
 		{
-			name:   "a switch whose zone has no ID",
-			answer: `{"dns_zone":{}}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.SetDNSSEC(t.Context(), "z", true)
-				return err
-			},
+			name:     "a zone create whose zone has no dnssec",
+			answer:   `{"dns_zone":{"id":"z","records":[]}}`,
+			call:     zoneCreate,
+			expected: `creating the zone "example.org" in the account "account-1": superspace: POST /api/dns_zones: the dns_zone of the 200 answer (application/json) holds no dnssec: {"id":"z","records":[]}; the request was sent, so the API may have stored it: look for it before creating it again`,
+		},
+		{
+			name:     "a switch whose zone has no ID",
+			answer:   `{"dns_zone":{}}`,
+			call:     zoneSwitch,
 			expected: "switching DNSSEC on: superspace: PATCH /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no id: {}; the API may have carried this out",
 		},
 		{
-			name:   "a switch whose zone has no records",
-			answer: `{"dns_zone":{"id":"z","dnssec":true}}`,
-			call: func(t *testing.T, client *Client) error {
-				_, err := client.Zones.SetDNSSEC(t.Context(), "z", true)
-				return err
-			},
+			name:     "a switch whose zone has no records",
+			answer:   `{"dns_zone":{"id":"z","dnssec":true}}`,
+			call:     zoneSwitch,
 			expected: `switching DNSSEC on: superspace: PATCH /api/dns_zones/z: the dns_zone of the 200 answer (application/json) holds no records: {"id":"z","dnssec":true}; the API may have carried this out`,
 		},
 		{
@@ -941,7 +959,7 @@ func TestCall_ARecordThatLacksAMemberIsAnError(t *testing.T) {
 				}
 
 				wholeRecord, _ := json.Marshal(whole)
-				_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","records":[%s,%s]}}`, wholeRecord, record)
+				_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","dnssec":false,"records":[%s,%s]}}`, wholeRecord, record)
 			})
 
 			_, recordErr := client.Records.Get(t.Context(), "z", "r")
@@ -1072,7 +1090,7 @@ func TestCall_AFieldOfAnotherKindReturnsNoRecord(t *testing.T) {
 
 func TestZonesGet_TakesAZoneThatHoldsNoRecords(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"dns_zone":{"id":"z","name":"example.com","records":[],"from_a_later_version":1}}`)
+		_, _ = io.WriteString(w, `{"dns_zone":{"id":"z","name":"example.com","dnssec":false,"records":[],"from_a_later_version":1}}`)
 	})
 
 	actual, err := client.Zones.Get(t.Context(), "z")
@@ -1152,7 +1170,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 				return response, nil
 			}), WithMaxRetries(0), WithLogger(slog.New(slog.NewTextHandler(&output, nil))))
 
-			_, err := callFor[models.Zone](t.Context(), client, cmp.Or(testCase.method, http.MethodGet), []string{"dns_zones", "z"}, nil, nil, nil, "dns_zone")
+			_, err := callFor[models.Zone](t.Context(), client, cmp.Or(testCase.method, http.MethodGet), []string{"dns_zones", "z"}, nil, nil, "dns_zone")
 
 			require.EqualError(t, err, testCase.expected)
 			assert.Equal(t, strings.Contains(testCase.expected, ErrMaybeStored.Error()), errors.Is(err, ErrMaybeStored), "errors.Is(err, ErrMaybeStored)")
@@ -1168,7 +1186,7 @@ func TestCall_AnAnswerThatBreaksOff(t *testing.T) {
 }
 
 func TestCall_ClosesTheAnswerItReadAndEndsTheAttemptsTimeLimit(t *testing.T) {
-	body := &closableBody{Reader: strings.NewReader(`{"dns_zone":{"id":"z","records":[]}}`)}
+	body := &closableBody{Reader: strings.NewReader(`{"dns_zone":{"id":"z","dnssec":false,"records":[]}}`)}
 	var attempt context.Context
 	client := newStubbedClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		attempt = req.Context()
@@ -1264,7 +1282,7 @@ func TestCall_AWholeAnswerIsTakenThoughItsContextEnded(t *testing.T) {
 	client := newStubbedClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		cancel()
 
-		return stubResponse(http.StatusOK, nil, `{"dns_zone":{"id":"z","records":[]}}`), nil
+		return stubResponse(http.StatusOK, nil, `{"dns_zone":{"id":"z","dnssec":false,"records":[]}}`), nil
 	}))
 
 	actual, err := client.Zones.Get(ctx, "z")
@@ -1413,7 +1431,7 @@ func TestCall_AnAnswerThatRepeatsTheKeyDoesNotPutItInTheError(t *testing.T) {
 		{
 			name:   "a 200 with a value the decoder quotes",
 			status: http.StatusOK,
-			body:   fmt.Sprintf(`{"dns_zone":{"id":"z","records":[{"id":"r","record_type":0,"name":null,"value":"v","ttl":300,"site":null,"created_at":"%s"}]}}`, testKey),
+			body:   fmt.Sprintf(`{"dns_zone":{"id":"z","dnssec":false,"records":[{"id":"r","record_type":0,"name":null,"value":"v","ttl":300,"site":null,"created_at":"%s"}]}}`, testKey),
 		},
 		{
 			name:   "a redirect to a Location that is no address",
@@ -1506,7 +1524,7 @@ func TestCall_AKeyWithItsSlashesEscapedDoesNotGetInTheError(t *testing.T) {
 
 func TestCall_AnAnswersDataThatHoldsTheKeysTextComesBackAsItIs(t *testing.T) {
 	client := newServerClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","name":"%s.example.com","records":[]}}`, testKey)
+		_, _ = fmt.Fprintf(w, `{"dns_zone":{"id":"z","name":"%s.example.com","dnssec":false,"records":[]}}`, testKey)
 	})
 
 	actual, err := client.Zones.Get(t.Context(), "z")
@@ -1816,7 +1834,7 @@ func TestCall_HidesTheKeyBeforeItCutsAnAnswer(t *testing.T) {
 }
 
 func TestCall_TakesAnAnswerOfTheLargestSizeItReads(t *testing.T) {
-	zone := `{"dns_zone":{"id":"z","records":[]}}`
+	zone := `{"dns_zone":{"id":"z","dnssec":false,"records":[]}}`
 	body := fmt.Sprintf("%s%s", zone, strings.Repeat(" ", answerLimit-len(zone)))
 	client := newStubbedClient(t, &recordingTransport{responses: []*http.Response{stubResponse(http.StatusOK, nil, body)}})
 

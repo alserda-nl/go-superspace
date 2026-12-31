@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// Zone is a DNS zone. The list leaves Nameservers and Records empty; every other call fills them as
-// the API gives them.
+// Zone is a DNS zone. The list, and ByName which picks from it, leave Nameservers and Records empty; the
+// other calls fill them as the API gives them.
 type Zone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -28,7 +28,8 @@ type Account struct {
 	Name string `json:"name"`
 }
 
-// DNSSECKey is the key a zone is signed with, and the DS record a registry needs for it.
+// DNSSECKey is the key a zone is signed with, and the DS record a registry needs for it. KeyTag,
+// Algorithm and Flags are the numbers those records hold (RFC 4034).
 type DNSSECKey struct {
 	// DSRecord is the whole DS record as text, such as "example.com. 3600 IN DS 12345 13 2 0123ABCD".
 	DSRecord  string
@@ -36,15 +37,21 @@ type DNSSECKey struct {
 	Algorithm int
 	// DigestType is the API's text for the digest type, such as "SHA256 (2)".
 	DigestType string
-	Digest     string
-	PublicKey  string
-	Flags      int
+	// Digest is in hexadecimal.
+	Digest string
+	// PublicKey is in base64.
+	PublicKey string
+	Flags     int
 }
 
 // DNSSECKey returns the key of a signed zone, and nil for a zone without one. It is nil too when a
 // field of the API's key is missing, empty or in another form, so that half a key is never passed on:
 // for a zone with DNSSEC true that is a key that could not be read, and DNSSECData holds what was sent.
 func (z Zone) DNSSECKey() *DNSSECKey {
+	if !z.DNSSEC {
+		return nil
+	}
+
 	// The numbers have the sizes of their fields in DNS, so one that does not fit fails to decode.
 	var read struct {
 		DSRecord   *string `json:"DsRecord"`
