@@ -134,7 +134,7 @@ func (s *targetStage) it_was_refused() *targetStage {
 
 // The name ends in .invalid, which no resolver knows: without the guard the two requests end in
 // another error, and still reach nothing.
-func (s *targetStage) a_client_and_raws_sender_delete_a_zone_outside_this_machine() *targetStage {
+func (s *targetStage) a_client_and_raw_delete_a_zone_outside_this_machine() *targetStage {
 	const (
 		elsewhere = "https://example.invalid/api"
 		zone      = "https://example.invalid/api/dns_zones/z"
@@ -145,7 +145,7 @@ func (s *targetStage) a_client_and_raws_sender_delete_a_zone_outside_this_machin
 	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodDelete, zone, http.NoBody)
 	s.require.NoError(err)
 
-	response, err := sender().Do(request)
+	response, err := rawClient().Do(request)
 	if err == nil {
 		s.require.NoError(response.Body.Close())
 	}

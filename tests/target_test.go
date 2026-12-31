@@ -108,51 +108,56 @@ func TestTarget_ARecordFromBeforeIsNeverChanged(t *testing.T) {
 
 func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T) {
 	cases := []struct {
-		name    string
-		method  string
-		address string
-		sent    bool
+		name         string
+		method       string
+		address      string
+		expectedSent bool
 	}{
 		{
-			name:    "a read of every zone",
-			method:  http.MethodGet,
-			address: "https://control.superspace.nl/api/dns_zones",
-			sent:    true,
+			name:         "a read of every zone",
+			method:       http.MethodGet,
+			address:      "https://control.superspace.nl/api/dns_zones",
+			expectedSent: true,
 		},
 		{
-			name:    "a read of another zone",
-			method:  http.MethodGet,
-			address: "https://control.superspace.nl/api/dns_zones/other",
-			sent:    true,
+			name:         "a read of another zone",
+			method:       http.MethodGet,
+			address:      "https://control.superspace.nl/api/dns_zones/other",
+			expectedSent: true,
 		},
 		{
-			name:    "a record made in the test zone",
-			method:  http.MethodPost,
-			address: "https://control.superspace.nl/api/dns_zones/test-zone/records",
-			sent:    true,
+			name:         "a record made in the test zone",
+			method:       http.MethodPost,
+			address:      "https://control.superspace.nl/api/dns_zones/test-zone/records",
+			expectedSent: true,
 		},
 		{
-			name:    "a record changed in the test zone",
-			method:  http.MethodPatch,
-			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
-			sent:    true,
+			name:         "a record changed in the test zone",
+			method:       http.MethodPatch,
+			address:      "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
+			expectedSent: true,
 		},
 		{
-			name:    "a record deleted in the test zone",
-			method:  http.MethodDelete,
-			address: "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
-			sent:    true,
+			name:         "a record deleted in the test zone",
+			method:       http.MethodDelete,
+			address:      "https://control.superspace.nl/api/dns_zones/test-zone/records/r",
+			expectedSent: true,
 		},
 		{
-			name:    "any request on this machine, where the fake is",
-			method:  http.MethodDelete,
-			address: "http://127.0.0.1:1/api/dns_zones/other",
-			sent:    true,
+			name:         "any request on this machine, where the fake is",
+			method:       http.MethodDelete,
+			address:      "http://127.0.0.1:1/api/dns_zones/other",
+			expectedSent: true,
 		},
 		{
 			name:    "a read on another host, which would get the key",
 			method:  http.MethodGet,
 			address: "https://example.org/api/dns_zones",
+		},
+		{
+			name:    "a read at an address outside this machine",
+			method:  http.MethodGet,
+			address: "https://192.0.2.1/api/dns_zones",
 		},
 		{
 			name:    "a read of the real API without TLS",
@@ -172,6 +177,11 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 		{
 			name:    "the test zone signed",
 			method:  http.MethodPatch,
+			address: "https://control.superspace.nl/api/dns_zones/test-zone",
+		},
+		{
+			name:    "the test zone put, which is no read",
+			method:  http.MethodPut,
 			address: "https://control.superspace.nl/api/dns_zones/test-zone",
 		},
 		{
@@ -250,7 +260,7 @@ func TestTarget_OutsideThisMachineOnlyTheTestZonesRecordsAreWritten(t *testing.T
 
 			when.the_guard_gets(testCase.method, testCase.address)
 
-			if testCase.sent {
+			if testCase.expectedSent {
 				then.it_was_sent()
 			} else {
 				then.it_was_refused()
@@ -285,7 +295,7 @@ func TestTarget_EverySenderOfTheScenariosPassesTheGuard(t *testing.T) {
 	// The clients and raw have no transport of their own, so the guard sees what they send.
 	_, when, then := newTargetStage(t)
 
-	when.a_client_and_raws_sender_delete_a_zone_outside_this_machine()
+	when.a_client_and_raw_delete_a_zone_outside_this_machine()
 
 	then.the_guard_refused_both().
 		and().the_client_says_that_nothing_was_sent()

@@ -69,7 +69,7 @@ func TestMain(m *testing.M) {
 
 	// A sender without a transport of its own sends through Go's default one: the clients, and raw.
 	http.DefaultTransport = guard{
-		next: sending(),
+		next: pingingTransport(),
 		zoneID: func() string {
 			if id := testZone.Load(); id != nil {
 				return *id
@@ -82,9 +82,9 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-// sending returns a copy of Go's default transport that checks a silent HTTP/2 connection after 15
-// seconds. The client gives its own copy that check, and takes a transport it is handed as it is.
-func sending() http.RoundTripper {
+// pingingTransport returns a copy of Go's default transport that checks a silent HTTP/2 connection. The
+// client gives its own copy that check, and takes a transport it is handed as it is.
+func pingingTransport() http.RoundTripper {
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return http.DefaultTransport
@@ -147,9 +147,9 @@ func allowed(request *http.Request, zoneID string) bool {
 	return zoneID != "" && written
 }
 
-// sender is the HTTP client of raw. It follows no redirect, and it has no transport of its own, so
+// rawClient is the HTTP client of raw. It follows no redirect, and it has no transport of its own, so
 // its requests pass the guard.
-func sender() *http.Client {
+func rawClient() *http.Client {
 	return &http.Client{
 		Timeout: time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -438,7 +438,7 @@ func (s *stage) raw(method, path, body string) (int, map[string]any) {
 	// Without it the API's 404 for an unknown path carries no JSON.
 	request.Header.Set("Accept", "application/json")
 
-	response, err := sender().Do(request)
+	response, err := rawClient().Do(request)
 	s.require.NoError(err)
 	defer func() { s.assert.NoError(response.Body.Close()) }()
 

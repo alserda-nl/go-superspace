@@ -11,7 +11,7 @@ lint: ## Run golangci-lint
 test: ## Run every test
 	@go test -count=1 -race ./...
 
-# Only tests/ itself runs against the real API: its TestMain keeps every request to the test zone.
+# Only tests/ runs against the real API: the guard in its TestMain lets nothing write there but the test zone's records.
 .PHONY: test-zone
 test-zone: ## Run the end-to-end tests against the zone SUPERSPACE_TEST_ZONE names
 	@test -n "$$SUPERSPACE_API_KEY" && test -n "$$SUPERSPACE_TEST_ZONE" || { echo "test-zone needs SUPERSPACE_API_KEY and SUPERSPACE_TEST_ZONE"; exit 1; }

@@ -53,3 +53,14 @@ func TestZones_AZoneIsReadWithItsRecordsAndNameservers(t *testing.T) {
 
 	then.it_has_its_nameservers_and_records()
 }
+
+func TestZones_TheKeyOfASignedZoneIsRead(t *testing.T) {
+	// The list gives the key of each signed zone. At the real API those are the account's own zones.
+	given, when, then := newZonesStage(t)
+
+	given.a_signed_zone_in_the_fake()
+
+	when.the_zones_are_listed()
+
+	then.every_signed_zone_has_its_key()
+}
