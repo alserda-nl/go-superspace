@@ -172,8 +172,8 @@ func (s *Server) changeZone(w http.ResponseWriter, r *http.Request) {
 }
 
 // sign switches the signing of a zone; a zone that already is as asked stays as it is, its key included.
-// Two rules of the fake's own: a zone gets a new key each time it goes from off to on, the stricter
-// of the two for a caller, and a zone can be signed from the moment it is made.
+// As at the API, a zone gets a new key each time it goes from off to on, and can be signed from the
+// moment it is made.
 func (s *Server) sign(z *zone, on bool) {
 	if z.DNSSEC == on {
 		return
@@ -219,7 +219,7 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Deleting a signed zone like any other is the fake's own rule.
+	// A signed zone is deleted like any other, as at the API.
 	s.zones = slices.DeleteFunc(s.zones, func(other *zone) bool {
 		return other == found
 	})
